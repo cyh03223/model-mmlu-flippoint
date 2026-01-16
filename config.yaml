@@ -1,0 +1,28 @@
+# Model Configuration
+model:
+  path: "/model-weights/Meta-Llama-3-8B"  # Aactual path in killarney
+  model_id: "Meta-Llama-3-8B"  # Hugging Face model ID
+  device: "cuda:0"  # or "cpu" if no GPU
+  dtype: "bfloat16"  # bfloat16, float16, or float32
+
+# Dataset Configuration
+dataset:
+  name: "cais/mmlu"
+  subject: "college_chemistry"
+  split: "test"  # test, dev, validation
+  
+# Evaluation Configuration
+evaluation:
+  batch_size: 4
+  max_examples: 100  # Set to None to evaluate all
+  system_prompt: "You are a helpful assistant. You will be given a question with multiple choices. You should respond with only the letter of the correct answer (A, B, C, or D)."
+  temperature: 1.0  # Temperature parameter to control sampling randomness (1.0 is default, 0.0 is greedy decoding)
+  top_k: 50  # Top-k sampling: keep top k tokens with highest probability (None means no top-k filtering)
+  top_p: 0.9  # Top-p (nucleus) sampling: keep minimum set of tokens with cumulative probability >= p (1.0 means no top-p filtering)
+  max_new_tokens: 50  # Maximum number of new tokens when generating with sampling
+  
+# Output Configuration
+output:
+  results_dir: "./results"
+  save_predictions: true
+  verbose: true
