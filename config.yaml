@@ -4,6 +4,7 @@ model:
   model_id: "Meta-Llama-3-8B"  # name used in result file names
   device: "auto"  # auto (cuda > mps > cpu), cuda:0, mps or cpu
   dtype: "bfloat16"  # bfloat16, float16, or float32. Keep the same for every model you compare.
+  use_chat_template: false  # false for base models (raw prompt); null = use it if the tokenizer has one
 
 # Dataset Configuration
 dataset:

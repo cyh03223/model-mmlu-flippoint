@@ -94,8 +94,10 @@ class MMLUEvaluator:
             model_path=self.config['model']['path'],
             model_id=self.config['model']['model_id'],
             device=self.config['model']['device'],
-            dtype=dtype
+            dtype=dtype,
+            use_chat_template=self.config['model'].get('use_chat_template'),
         )
+        print(f"Chat template: {'on' if self.model.is_chatmodel else 'off (raw prompt)'}")
 
         self._load_dataset()
 
@@ -172,6 +174,12 @@ class MMLUEvaluator:
                 continue
             kept.append(g)
 
+        if not kept:
+            raise ValueError(
+                f"No complete FlipPoint groups in {path} for the current filters "
+                f"(subjects={subjects}, pilot_only={pilot_only}). A group is evaluated only when O, P, N "
+                f"and NP all have a question, four options and an answer. "
+                f"Run `python data/prepare_dataset.py check` to see progress.")
         if self.max_examples:
             kept = kept[: self.max_examples]  # counts groups, so quartets stay intact
 
@@ -423,6 +431,7 @@ class MMLUEvaluator:
         with open(filepath, 'w') as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
         print(f"\nResults saved to: {filepath}")
+        self.last_saved = filepath
         return filepath
 
     def analyze_errors(self, results):

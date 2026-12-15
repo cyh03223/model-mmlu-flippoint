@@ -81,6 +81,21 @@ the same model and method, the passage effect is reported by `passage_dependence
 
 Compare models at the same `dtype` on the same GPU type: small numeric differences move log-likelihoods.
 
+**Running on Modal** (`modal_run.py`). Models: Qwen3-8B-Base, Llama-3.1-8B and Mistral-7B-v0.3, all base
+models, bf16, no chat template, one L40S each, run in parallel.
+
+```bash
+pip install modal && modal setup
+modal secret create huggingface HF_TOKEN=hf_xxx   # account must have accepted the Llama 3.1 license
+modal run modal_run.py --max-groups 2 --methods mcp   # smoke test
+modal run modal_run.py --pilot-only                   # pilot groups
+modal run modal_run.py                                # all complete groups
+```
+
+Default methods: MCP, CoT-MCP and likelihoods, plus MCP with passages removed. Weights are cached in the
+Modal volume `flippoint-hf-cache`; results go to the volume `flippoint-results` and are downloaded,
+with the analysis report, to `results/modal/<run-name>/`.
+
 ## Installation
 
 1. Clone the repository:
@@ -230,6 +245,7 @@ token_ids, probs = model.generate_next_token_probs(
 ├── run_evaluation.py     # Main evaluation script
 ├── mmlu_evaluator.py     # MMLU / FlipPoint evaluator class
 ├── analyze_flippoint.py  # CI, content effect, FlipPoint, cluster bootstrap
+├── modal_run.py          # run all three models on Modal GPUs, then analyse
 ├── llms.py               # LLM wrapper class with sampling support
 ├── utils.py              # Utility functions including sampling
 ├── data/

@@ -15,16 +15,20 @@ def resolve_device(device):
 
 
 class LLMs:
-    def __init__(self, model_path, model_id, device, dtype=None):
+    def __init__(self, model_path, model_id, device, dtype=None, use_chat_template=None):
+        """
+        use_chat_template: None = use it if the tokenizer has one; False = always send the raw prompt
+        (use this for base models, some of which ship a chat template they were never trained on);
+        True = always use it.
+        """
         device = resolve_device(device)
-        if dtype:
-            self.model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=dtype).to(device)
-        else:
-            self.model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=torch.bfloat16).to(device)
+        self.model = AutoModelForCausalLM.from_pretrained(model_path, dtype=dtype or torch.bfloat16).to(device)
+        self.model.eval()
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         self.model_id = model_id
         self.device = device
-        self.is_chatmodel = hasattr(self.tokenizer, "chat_template") and self.tokenizer.chat_template is not None
+        has_template = getattr(self.tokenizer, "chat_template", None) is not None
+        self.is_chatmodel = has_template if use_chat_template is None else (bool(use_chat_template) and has_template)
 
     def format_prompt(self, prompt, system_prompt="You are a helpful assistant."):
         if self.is_chatmodel:
@@ -32,7 +36,8 @@ class LLMs:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt}
             ]
-            return self.tokenizer.apply_chat_template(messages, tokenize=False)
+            # open the assistant turn, so the answer is scored where the model would start replying
+            return self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
             return prompt
         

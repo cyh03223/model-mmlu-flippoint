@@ -1,0 +1,210 @@
+"""
+Run the FlipPoint evaluation on Modal: one L40S container per model, all models in parallel,
+then the analysis, then download everything to results/modal/<run-name>/.
+
+One-time setup
+  pip install modal && modal setup
+  # a Hugging Face token whose account has accepted the Llama 3.1 license on huggingface.co
+  modal secret create huggingface HF_TOKEN=hf_xxx
+
+Runs (only groups whose four conditions are all filled in are evaluated)
+  modal run modal_run.py --max-groups 2 --methods mcp       # smoke test: 2 groups, MCP only
+  modal run modal_run.py --pilot-only                       # pilot groups
+  modal run modal_run.py                                    # everything that is complete
+  modal run modal_run.py --models llama3.1-8b --methods mcp,likelihoods
+
+By default each model runs MCP, CoT-MCP and likelihoods, plus MCP with the passages removed.
+Sampling methods are opt-in (--methods mcp,sampling,sampling_cot): they are slower and give no margin.
+"""
+
+import json
+import os
+import pathlib
+import sys
+from datetime import datetime
+
+import modal
+
+REPO = pathlib.Path(__file__).resolve().parent
+REMOTE_REPO = "/root/repo"
+
+# key -> (Hugging Face ID, name used in result files). All base models, all run without a chat template.
+MODELS = {
+    "qwen3-8b": ("Qwen/Qwen3-8B-Base", "Qwen3-8B-Base"),
+    "llama3.1-8b": ("meta-llama/Llama-3.1-8B", "Llama-3.1-8B"),
+    "mistral-7b": ("mistralai/Mistral-7B-v0.3", "Mistral-7B-v0.3"),
+}
+GPU = "L40S"  # 48 GB; every model is ~16 GB in bf16. Keep one GPU type for all models.
+CONDITIONS = ("O", "P", "N", "NP")
+
+app = modal.App("mmlu-flippoint")
+
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install(
+        "torch==2.15.0", "transformers==5.27.1", "accelerate", "sentencepiece", "protobuf",
+        "datasets", "pyyaml", "tqdm", "numpy", "pandas",
+    )
+    .env({"HF_HOME": "/cache/hf", "TOKENIZERS_PARALLELISM": "false"})
+    .add_local_dir(REPO, remote_path=REMOTE_REPO,
+                   ignore=[".git", "**/.git", "results", "**/__pycache__", ".venv", "venv", "data/raw"])
+)
+hf_cache = modal.Volume.from_name("flippoint-hf-cache", create_if_missing=True)
+results_vol = modal.Volume.from_name("flippoint-results", create_if_missing=True)
+hf_secret = modal.Secret.from_name("huggingface")
+
+
+def _repo():
+    return REMOTE_REPO if os.path.isdir(REMOTE_REPO) else str(REPO)
+
+
+def _commit(vol):
+    if not modal.is_local():
+        vol.commit()
+
+
+def _results_root():
+    return "/results" if not modal.is_local() else str(REPO / "results" / "modal_local")
+
+
+# ---------------------------------------------------------------- GPU job: one model, several methods
+@app.function(image=image, gpu=GPU, volumes={"/cache": hf_cache, "/results": results_vol},
+              secrets=[hf_secret], timeout=6 * 3600)
+def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_only=False,
+                   max_groups=0, subjects=None):
+    repo = _repo()
+    os.chdir(repo)
+    sys.path.insert(0, repo)
+    from mmlu_evaluator import MMLUEvaluator
+
+    model_path, model_id = MODELS[model_key]
+    out_dir = os.path.join(_results_root(), run_name)
+    overrides = {
+        "model.path": model_path,
+        "model.model_id": model_id,
+        "model.device": "auto",
+        "model.dtype": "bfloat16",
+        "model.use_chat_template": False,
+        "dataset.source": "flippoint",
+        "dataset.pilot_only": pilot_only,
+        "dataset.subjects": subjects or None,
+        "evaluation.max_examples": max_groups or None,
+        "output.results_dir": out_dir,
+        "output.save_predictions": True,
+        "output.verbose": False,
+    }
+    evaluator = MMLUEvaluator("config.yaml", overrides=overrides)  # loads the model once
+    _commit(hf_cache)  # keep the downloaded weights for the next run
+
+    runners = {
+        "mcp": lambda: evaluator.evaluate_mcp(use_cot=False),
+        "cot": lambda: evaluator.evaluate_mcp(use_cot=True),
+        "likelihoods": evaluator.evaluate_likelihoods,
+        "sampling": lambda: evaluator.evaluate_with_sampling(use_cot=False),
+        "sampling_cot": lambda: evaluator.evaluate_with_sampling(use_cot=True),
+    }
+    done = []
+    for method, drop in [(m, False) for m in methods] + [(m, True) for m in drop_passage_methods]:
+        evaluator.config["dataset"]["drop_passage"] = drop
+        evaluator._load_dataset()
+        accuracy, _ = runners[method]()
+        done.append({"model": model_id, "method": method, "drop_passage": drop, "accuracy": accuracy,
+                     "file": os.path.basename(evaluator.last_saved)})
+        _commit(results_vol)
+    return done
+
+
+# ---------------------------------------------------------------- CPU job: analysis + collect files
+@app.function(image=image, volumes={"/results": results_vol}, timeout=1800)
+def analyze_and_collect(run_name, n_boot=5000):
+    import subprocess
+
+    if not modal.is_local():
+        results_vol.reload()
+    run_dir = os.path.join(_results_root(), run_name)
+    summary = os.path.join(run_dir, "flippoint_summary.csv")
+    proc = subprocess.run(
+        [sys.executable, os.path.join(_repo(), "analyze_flippoint.py"), os.path.join(run_dir, "*.json"),
+         "--n-boot", str(n_boot), "--out", summary],
+        capture_output=True, text=True)
+    report = proc.stdout + (("\n[analysis stderr]\n" + proc.stderr) if proc.returncode else "")
+    with open(os.path.join(run_dir, "flippoint_report.txt"), "w") as f:
+        f.write(report)
+    _commit(results_vol)
+    files = {}
+    for name in sorted(os.listdir(run_dir)):
+        with open(os.path.join(run_dir, name), "rb") as f:
+            files[name] = f.read()
+    return report, files
+
+
+# ---------------------------------------------------------------- local entrypoint
+def count_complete_groups(pilot_only, subjects):
+    groups = {}
+    with open(REPO / "data" / "flippoint" / "items.jsonl", encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                groups.setdefault(r["group_id"], {})[r["condition"]] = r
+
+    def filled(r):
+        return (r.get("question", "").strip() and len(r.get("choices", [])) == 4
+                and all(str(c).strip() for c in r["choices"]) and r.get("answer") in (0, 1, 2, 3))
+
+    n = 0
+    for g in groups.values():
+        o = g.get("O", {})
+        if (pilot_only and not o.get("pilot")) or (subjects and o.get("subject") not in subjects):
+            continue
+        if o.get("exclude_reason", "").strip():
+            continue
+        n += all(c in g and filled(g[c]) for c in CONDITIONS)
+    return n
+
+
+def _split(s):
+    return [x.strip() for x in s.split(",") if x.strip()]
+
+
+@app.local_entrypoint()
+def main(models: str = ",".join(MODELS), methods: str = "mcp,cot,likelihoods",
+         drop_passage_methods: str = "mcp", pilot_only: bool = False, max_groups: int = 0,
+         subjects: str = "", run_name: str = "", n_boot: int = 5000):
+    model_keys, method_list, drop_list, subject_list = (
+        _split(models), _split(methods), _split(drop_passage_methods), _split(subjects))
+    unknown = [m for m in model_keys if m not in MODELS]
+    if unknown:
+        sys.exit(f"Unknown model key(s) {unknown}; choose from {list(MODELS)}")
+
+    n = count_complete_groups(pilot_only, subject_list)
+    if n == 0:
+        sys.exit("No complete groups to evaluate (O, P, N and NP must all be filled in). "
+                 "Run `python data/prepare_dataset.py check` to see progress. No GPU was started.")
+    if max_groups:
+        n = min(n, max_groups)
+
+    run_name = run_name or datetime.now().strftime("%Y%m%d_%H%M%S") + ("_pilot" if pilot_only else "")
+    print(f"Run {run_name}: {n} groups x 4 conditions, models {model_keys}, methods {method_list}, "
+          f"no-passage methods {drop_list}, GPU {GPU}")
+
+    calls = {k: evaluate_model.spawn(k, method_list, drop_list, run_name, pilot_only, max_groups,
+                                     subject_list) for k in model_keys}
+    finished = 0
+    for key, call in calls.items():
+        try:
+            for r in call.get():
+                print(f"  {r['model']:16} {r['method']:12} {'no passage' if r['drop_passage'] else '':10} "
+                      f"accuracy {r['accuracy']:.3f}")
+            finished += 1
+        except Exception as e:  # one model failing (e.g. no Llama access) should not lose the others
+            print(f"  {key}: FAILED: {type(e).__name__}: {e}")
+    if not finished:
+        sys.exit("All models failed; nothing to analyse.")
+
+    report, files = analyze_and_collect.remote(run_name, n_boot)
+    local_dir = REPO / "results" / "modal" / run_name
+    local_dir.mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (local_dir / name).write_bytes(data)
+    print(report)
+    print(f"\n{len(files)} files downloaded to {local_dir}")
