@@ -1,0 +1,18 @@
+stage,subject,mmlu_index,group_id,reasons,question_preview
+auto,high_school_biology,241,,combination_choice,Cattle breeders have improved the quality of meat over the years by which process?
+auto,high_school_biology,140,,combination_choice,Which of the following must exist in a population before natural selection can act upon that population?
+auto,high_school_biology,53,,combination_choice,"Ichthyosaurs were aquatic dinosaurs. Fossils show us that they had dorsal fins and tails, as do fish, even though their "
+auto,high_school_biology,184,,combination_choice,"In a hypothetical population's gene pool, an autosomal gene, which had previously been fixed, undergoes a mutation that "
+auto,high_school_biology,267,,combination_choice,"Structures as different as human arms, bat wings, and dolphin flippers contain many of the same bones, these bones havin"
+auto,high_school_biology,76,,combination_choice,"The higher the proportion of loci that are ""fixed"" in a population, the lower is that population's"
+auto,high_school_chemistry,70,,combination_choice,PCl3(g) + Cl2(g) ↔ PCl5(g) ΔH = -92.5 kJ/mol In which of the following ways could the reaction above be manipulated to c
+auto,high_school_chemistry,140,,duplicate_choices,"When potassium perchlorate, KClO4, dissolves in water, the temperature of the resultant solution is lower than the initi"
+auto,high_school_chemistry,56,,combination_choice,The Arrhenius equation may be used to determine
+auto,high_school_chemistry,107,,combination_choice,The standard state for redox reactions includes
+auto,high_school_us_history,118,,visual_reference,"This question refers to the following information. ""One-half of the people of this nation to-day are utterly powerless t"
+manual,high_school_us_history,70,ushist-003,"MMLU error: stem names Susan B. Anthony, passage is King's Letter from a Birmingham Jail","This question refers to the following information. ""I am in Birmingham because injustice is here. . . . Moreover, I am c"
+manual,high_school_us_history,43,ushist-022,"MMLU error: stem asks about Federalist #15, passage is Col. Samuel Thomas testimony","This question refers to the following information. ""Wherever I go—the street, the shop, the house, or the steamboat—I he"
+manual,high_school_us_history,175,ushist-049,"MMLU error: stem asks about Martin Luther King, passage is Andrew Jackson on Indian removal (1829)","This question refers to the following information. ""As a means of effecting this end I suggest for your consideration th"
+manual,high_school_us_history,21,ushist-058,"MMLU error: stem asks about Federalist #15, passage is Col. Samuel Thomas testimony","This question refers to the following information. ""Wherever I go—the street, the shop, the house, or the steamboat—I he"
+manual,high_school_us_history,194,ushist-066,"MMLU error: stem asks about Martin Luther King, passage is Andrew Jackson on Indian removal (1829)","This question refers to the following information. ""As a means of effecting this end I suggest for your consideration th"
+manual,high_school_us_history,17,ushist-076,MMLU error: stem asks about a third excerpt whose text is missing (only its citation),"This question refers to the following information. ""Americans have more freedom and broader rights than citizens of almo"

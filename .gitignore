@@ -16,6 +16,10 @@ results/
 *.json
 *.csv
 *.log
+# ...but the FlipPoint dataset is source data and belongs in git
+!data/flippoint/*.json
+!data/flippoint/*.csv
+data/raw/
 
 # IDE
 .vscode/

@@ -1,0 +1,74 @@
+{
+  "created_utc": "2026-12-15T21:13:56+00:00",
+  "source": "real",
+  "seed": 2026,
+  "n_per_subject": {
+    "high_school_biology": 80,
+    "high_school_chemistry": 80,
+    "high_school_us_history": 80
+  },
+  "pilot_per_subject": 20,
+  "exclude_passages": false,
+  "known_mmlu_errors_replaced": [
+    "ushist-003",
+    "ushist-022",
+    "ushist-049",
+    "ushist-058",
+    "ushist-066",
+    "ushist-076"
+  ],
+  "subjects": {
+    "high_school_biology": {
+      "test_size": 310,
+      "auto_excluded": 6,
+      "exclusion_reasons": {
+        "combination_choice": 6
+      },
+      "sampled": 80,
+      "reserve": 224,
+      "sampled_with_passage": 0,
+      "sampled_distinct_passages": 0,
+      "sampled_answer_positions": {
+        "A": 9,
+        "B": 20,
+        "C": 22,
+        "D": 29
+      }
+    },
+    "high_school_chemistry": {
+      "test_size": 203,
+      "auto_excluded": 4,
+      "exclusion_reasons": {
+        "combination_choice": 3,
+        "duplicate_choices": 1
+      },
+      "sampled": 80,
+      "reserve": 119,
+      "sampled_with_passage": 0,
+      "sampled_distinct_passages": 0,
+      "sampled_answer_positions": {
+        "A": 18,
+        "B": 16,
+        "C": 23,
+        "D": 23
+      }
+    },
+    "high_school_us_history": {
+      "test_size": 204,
+      "auto_excluded": 1,
+      "exclusion_reasons": {
+        "visual_reference": 1
+      },
+      "sampled": 80,
+      "reserve": 123,
+      "sampled_with_passage": 80,
+      "sampled_distinct_passages": 50,
+      "sampled_answer_positions": {
+        "A": 19,
+        "B": 19,
+        "C": 25,
+        "D": 17
+      }
+    }
+  }
+}

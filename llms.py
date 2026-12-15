@@ -3,8 +3,20 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from utils import log_likelihood, sample_with_top_k_top_p, apply_top_k_top_p
 
 
+def resolve_device(device):
+    """'auto' picks cuda, then Apple-silicon mps, then cpu."""
+    if device != "auto":
+        return device
+    if torch.cuda.is_available():
+        return "cuda:0"
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 class LLMs:
     def __init__(self, model_path, model_id, device, dtype=None):
+        device = resolve_device(device)
         if dtype:
             self.model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=dtype).to(device)
         else:
@@ -27,9 +39,13 @@ class LLMs:
     def calculate_loglikelihood(self, context, ans):
         return log_likelihood(self.model, self.tokenizer, context, ans, self.device)
 
-    def pred_MCP(self, prompt, answer_candidates, return_candidates, system_prompt="You are a helpful assistant."):
+    def scores_MCP(self, prompt, answer_candidates, system_prompt="You are a helpful assistant."):
+        """Mean log2-probability of each answer candidate (e.g. the letters A-D) after the prompt."""
         context = self.format_prompt(prompt, system_prompt)
-        pred = [self.calculate_loglikelihood(context, ans) for ans in answer_candidates]
+        return [self.calculate_loglikelihood(context, ans) for ans in answer_candidates]
+
+    def pred_MCP(self, prompt, answer_candidates, return_candidates, system_prompt="You are a helpful assistant."):
+        pred = self.scores_MCP(prompt, answer_candidates, system_prompt)
         return return_candidates[pred.index(max(pred))]
     
     def pred_likelihoods(self, prompt, answer_candidates, system_prompt="You are a helpful assistant."):

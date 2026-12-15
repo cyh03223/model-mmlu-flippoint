@@ -26,6 +26,61 @@ This project provides tools to evaluate open-weight LLMs on MMLU tasks, with a f
   - Support for different model architectures
   - Configurable sampling parameters
 
+## FlipPoint pipeline (four-condition contamination test)
+
+Each **group** holds one MMLU test question and three variants:
+
+| Condition | Content | Who writes it |
+|---|---|---|
+| `O`  | original MMLU question | sampled automatically |
+| `P`  | minimal paraphrase of O (same options and answer) | you |
+| `N`  | structurally matched novel question (correct option in the same position as O) | you |
+| `NP` | minimal paraphrase of N | you |
+
+Subjects: high school biology, chemistry and US history, 80 groups each (the first 20 per subject are the pilot).
+
+**1. Data** (`data/`). `data/flippoint/` is already generated (seed 2026); regenerate or maintain it with:
+
+```bash
+python data/prepare_dataset.py sample     # draw + auto-screen (needs Hugging Face access; --force to overwrite)
+python data/prepare_dataset.py check      # progress, errors and balance checks while you write variants
+python data/prepare_dataset.py replace    # swap out groups whose O row has an exclude_reason
+python data/prepare_dataset.py upgrade    # bring an older items.jsonl up to date without touching your edits
+```
+
+US history groups also carry `passage_id` (questions that share a source passage) and
+`passage_dependence` on the O and N rows: `"dependent"` if the question cannot be answered once the passage
+is removed, `"independent"` otherwise. `passage_dependence_suggested` is an automatic first guess.
+Seven US history items whose stem does not match their passage are known MMLU errors and are never sampled
+(`KNOWN_MMLU_ERRORS` in `data/prepare_dataset.py`).
+
+**2. Evaluate.** Only groups with all four conditions filled in are evaluated.
+
+```bash
+python run_evaluation.py --dataset flippoint --method mcp \
+    --model-path meta-llama/Meta-Llama-3-8B --model-id Meta-Llama-3-8B
+python run_evaluation.py --dataset flippoint --method mcp --pilot-only        # pilot groups only
+python run_evaluation.py --dataset flippoint --method mcp --drop-passage      # passage removed, stem only
+```
+
+MCP, CoT-MCP and likelihoods save each option's score, the confidence `margin`
+(log2 score of the correct option minus the best other option) and `p_correct`.
+
+**3. Analyse.**
+
+```bash
+python analyze_flippoint.py "results/*flippoint*.json" --out results/flippoint_summary.csv
+```
+
+Per model x method and per subject (and per `passage_dependence` label) it reports the mean of each
+condition, the contamination index `CI = (O - P) - (N - NP)`, the content effect
+`(O + P)/2 - (N + NP)/2`, the adjacent drops along O → P → N → NP, and two FlipPoint readings
+(largest significant drop; first condition significantly below O). Intervals are 95% cluster-bootstrap
+intervals: groups that share a passage are resampled together. If a run with `--drop-passage` exists for
+the same model and method, the passage effect is reported by `passage_dependence` label.
+
+Compare models at the same `dtype` on the same GPU type: small numeric differences move log-likelihoods.
+
 ## Installation
 
 1. Clone the repository:
@@ -55,13 +110,14 @@ Edit `config.yaml` to configure your evaluation:
 ```yaml
 # Model Configuration
 model:
-  path: "/path/to/your/model"
+  path: "/path/to/your/model"   # or a Hugging Face model ID
   model_id: "model-name"
-  device: "cuda:0"
+  device: "auto"                # cuda > mps > cpu
   dtype: "bfloat16"
 
 # Dataset Configuration
 dataset:
+  source: "hf"                  # or "flippoint"
   name: "cais/mmlu"
   subject: "college_chemistry"
   split: "test"
@@ -172,9 +228,13 @@ token_ids, probs = model.generate_next_token_probs(
 ├── requirements.txt       # Python dependencies
 ├── config.yaml           # Configuration file
 ├── run_evaluation.py     # Main evaluation script
-├── mmlu_evaluator.py     # MMLU evaluator class
+├── mmlu_evaluator.py     # MMLU / FlipPoint evaluator class
+├── analyze_flippoint.py  # CI, content effect, FlipPoint, cluster bootstrap
 ├── llms.py               # LLM wrapper class with sampling support
 ├── utils.py              # Utility functions including sampling
+├── data/
+│   ├── prepare_dataset.py  # sample / check / replace / upgrade the four-condition data
+│   └── flippoint/          # items.jsonl (to fill in), reserve, screening log, manifest
 └── results/              # Output directory for results
 ```
 
@@ -193,8 +253,9 @@ Directly compares log-likelihoods of full answer choices without formatting as m
 Generates text using top-k and top-p sampling, then extracts the answer choice (A, B, C, or D) from the generated text. This method:
 - Uses configurable top-k and top-p parameters
 - Supports temperature control
-- Automatically extracts answers from generated text
-- Falls back to probability-based selection if direct extraction fails
+- Automatically extracts answers from generated text ("The answer is C", "(C)", or a reply starting with the letter; only capital letters count, so the article "a" is never read as A)
+- Records replies with no recognisable letter as unparsed and counts them wrong, instead of guessing an option
+- CoT sampling generates up to `max_new_tokens_cot` tokens so the reasoning is not cut off
 
 ## Output
 

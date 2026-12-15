@@ -2,20 +2,86 @@ import torch
 import yaml
 import json
 import os
+import re
 from tqdm import tqdm
 from datetime import datetime
 from collections import defaultdict
 
+LETTERS = ["A", "B", "C", "D"]
+CONDITIONS = ["O", "P", "N", "NP"]
+META_KEYS = ["group_id", "condition", "subject", "mmlu_index", "pilot",
+             "has_passage", "passage_id", "passage_dependence"]
+
+
+# ---------------------------------------------------------------- helpers
+def strip_passage(question):
+    """Keep only the stem (last non-empty line) of a passage-based question."""
+    lines = [ln for ln in question.strip().splitlines() if ln.strip()]
+    return lines[-1] if lines else question
+
+
+def score_stats(scores, gt_idx):
+    """
+    scores: mean log2-probability per option (from utils.log_likelihood).
+    margin    = score(correct) - max score(other options), in log2 units
+    p_correct = probability of the correct option after renormalising over the options
+    """
+    others = [s for i, s in enumerate(scores) if i != gt_idx]
+    margin = scores[gt_idx] - max(others)
+    m = max(scores)
+    w = [2.0 ** (s - m) for s in scores]
+    return margin, w[gt_idx] / sum(w)
+
+
+def extract_answer_letter(text):
+    """
+    Find the answer letter in generated text, or None.
+    Letters must be upper case, so the article "a" is never read as option A.
+    """
+    # explicit statements: "the answer is C", "Answer: (B)" -- take the last one (CoT ends with it)
+    hits = re.findall(r"(?i:answer|choice|option)\s*(?:is|:)?\s*\(?([ABCD])\)?(?![A-Za-z])", text)
+    if hits:
+        return hits[-1]
+    # reply that starts with the letter: "C", "C.", "(C)", "C) ..."
+    m = re.match(r"\s*\(?([ABCD])(?:[\).:,]|\s|$)", text)
+    if m:
+        return m.group(1)
+    hits = re.findall(r"\(([ABCD])\)", text)
+    if len(set(hits)) == 1:
+        return hits[0]
+    return None
+
+
+def subject_label(subject):
+    return subject.replace("_", " ") if subject else "the subject"
+
+
+def set_by_path(d, dotted_key, value):
+    keys = dotted_key.split(".")
+    for k in keys[:-1]:
+        d = d.setdefault(k, {})
+    d[keys[-1]] = value
+
+
+# ---------------------------------------------------------------- evaluator
 class MMLUEvaluator:
-    def __init__(self, config_path="config.yaml"):
-        """Initialize the MMLU evaluator"""
+    def __init__(self, config_path="config.yaml", overrides=None):
+        """
+        Initialize the evaluator.
+        overrides: optional {"model.path": ..., "dataset.source": ...} applied on top of the config file.
+        """
         with open(config_path, 'r') as f:
             self.config = yaml.safe_load(f)
-        
-        # Import LLMs class from your provided file
+        for key, value in (overrides or {}).items():
+            if value is not None:
+                set_by_path(self.config, key, value)
+
+        seed = self.config['evaluation'].get('seed')
+        if seed is not None:
+            torch.manual_seed(seed)
+
         from llms import LLMs
-        
-        # Initialize model
+
         print(f"Loading model from {self.config['model']['path']}...")
         dtype_map = {
             "bfloat16": torch.bfloat16,
@@ -23,244 +89,257 @@ class MMLUEvaluator:
             "float32": torch.float32
         }
         dtype = dtype_map.get(self.config['model']['dtype'], torch.bfloat16)
-        
+
         self.model = LLMs(
             model_path=self.config['model']['path'],
             model_id=self.config['model']['model_id'],
             device=self.config['model']['device'],
             dtype=dtype
         )
-        
-        # Initialize dataset loader
-        from datasets import load_dataset
-        self.dataset_name = self.config['dataset']['name']
-        self.subject = self.config['dataset']['subject']
-        self.split = self.config['dataset']['split']
-        
-        print(f"Loading {self.subject} dataset...")
-        self.dataset = load_dataset(
-            self.dataset_name,
-            self.subject,
-            split=self.split
-        )
-        
-        # Limit examples if specified
-        self.max_examples = self.config['evaluation']['max_examples']
-        if self.max_examples:
-            self.dataset = self.dataset.select(range(min(self.max_examples, len(self.dataset))))
-        
-        print(f"✓ Loaded {len(self.dataset)} examples")
-        
-        # Create results directory
+
+        self._load_dataset()
+
         self.results_dir = self.config['output']['results_dir']
         os.makedirs(self.results_dir, exist_ok=True)
-        
+
+    # ------------------------------------------------------------ data
+    def _load_dataset(self):
+        ds = self.config['dataset']
+        self.source = ds.get('source', 'hf')
+        self.drop_passage = bool(ds.get('drop_passage', False))
+        self.max_examples = self.config['evaluation'].get('max_examples')
+
+        if self.source == 'flippoint':
+            self._load_flippoint(ds)
+        else:
+            self._load_hf(ds)
+
+        if self.drop_passage:
+            n = 0
+            for ex in self.dataset:
+                if ex.get('has_passage'):
+                    ex['question'] = strip_passage(ex['question'])
+                    n += 1
+            print(f"drop_passage: removed the passage from {n} questions")
+        print(f"✓ Loaded {len(self.dataset)} examples")
+
+    def _load_hf(self, ds):
+        from datasets import load_dataset
+        self.subject = ds['subject']
+        self.dataset_tag = self.subject
+        print(f"Loading {self.subject} dataset...")
+        data = load_dataset(ds['name'], self.subject, split=ds['split'])
+        if self.max_examples:
+            data = data.select(range(min(self.max_examples, len(data))))
+        self.dataset = [
+            {"question": ex["question"], "choices": list(ex["choices"]), "answer": int(ex["answer"]),
+             "subject": self.subject, "mmlu_index": i}
+            for i, ex in enumerate(data)
+        ]
+
+    def _load_flippoint(self, ds):
+        """Read data/flippoint/items.jsonl; keep only groups whose four conditions are all filled in."""
+        path = ds.get('flippoint_path', 'data/flippoint/items.jsonl')
+        subjects = ds.get('subjects')            # None = all
+        conditions = ds.get('conditions') or CONDITIONS
+        pilot_only = bool(ds.get('pilot_only', False))
+        self.subject = "flippoint"
+        self.dataset_tag = "flippoint" + ("_pilot" if pilot_only else "")
+
+        with open(path, encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+
+        groups = defaultdict(dict)
+        for r in rows:
+            groups[r['group_id']][r['condition']] = r
+
+        def filled(r):
+            return (r.get('question', '').strip() and len(r.get('choices', [])) == 4
+                    and all(str(c).strip() for c in r['choices']) and r.get('answer') in (0, 1, 2, 3))
+
+        kept, skipped = [], 0
+        for gid in sorted(groups):
+            g = groups[gid]
+            o = g.get('O', {})
+            if subjects and o.get('subject') not in subjects:
+                continue
+            if pilot_only and not o.get('pilot'):
+                continue
+            if o.get('exclude_reason', '').strip():
+                continue
+            if not all(c in g and filled(g[c]) for c in CONDITIONS):
+                skipped += 1
+                continue
+            kept.append(g)
+
+        if self.max_examples:
+            kept = kept[: self.max_examples]  # counts groups, so quartets stay intact
+
+        self.dataset = []
+        for g in kept:
+            for c in conditions:
+                r = g[c]
+                ex = {"question": r['question'], "choices": list(r['choices']), "answer": int(r['answer'])}
+                for k in META_KEYS:
+                    ex[k] = r.get(k)
+                # O and N carry the label; P / NP inherit it from their counterpart
+                if ex['passage_dependence'] is None and c in ("P", "NP"):
+                    ex['passage_dependence'] = g["O" if c == "P" else "N"].get('passage_dependence')
+                self.dataset.append(ex)
+        print(f"FlipPoint: {len(kept)} complete groups x {len(conditions)} conditions "
+              f"({skipped} incomplete groups skipped) from {path}")
+
+    # ------------------------------------------------------------ prompts
     def format_question(self, example):
         """Format a question for the model"""
         question = example['question']
         choices = example['choices']
-        
+
         formatted = f"Question: {question}\n\n"
         formatted += "Choices:\n"
         for i, choice in enumerate(choices):
             formatted += f"{chr(65 + i)}. {choice}\n"
         formatted += "\nAnswer:"
-        
+
         return formatted
-    
+
     def format_question_with_cot(self, example):
         """Format question with chain-of-thought prompt"""
         question = example['question']
         choices = example['choices']
-        
-        formatted = f"You are an expert in college chemistry. Please solve the following multiple choice question step by step, then provide your final answer.\n\n"
+        subject = subject_label(example.get('subject') or self.subject)
+
+        formatted = (f"You are an expert in {subject}. Please solve the following multiple choice question "
+                     f"step by step, then provide your final answer in the form \"The answer is X\".\n\n")
         formatted += f"Question: {question}\n\n"
         formatted += "Choices:\n"
         for i, choice in enumerate(choices):
             formatted += f"{chr(65 + i)}. {choice}\n"
         formatted += "\nLet's think step by step:\n"
-        
+
         return formatted
-    
+
+    def _record(self, idx, example, **fields):
+        rec = {'id': idx}
+        for k in ["subject"] + META_KEYS:
+            if k in example:
+                rec[k] = example[k]
+        rec.update({'question': example['question'], 'choices': example['choices']})
+        rec.update(fields)
+        return rec
+
+    # ------------------------------------------------------------ methods
     def evaluate_mcp(self, use_cot=False):
-        """Evaluate using multiple choice prompting (MCP)"""
+        """Evaluate using multiple choice prompting (MCP): score the letters A-D after the prompt."""
+        method = f"{'cot_' if use_cot else ''}mcp"
         print(f"\n{'='*60}")
-        print(f"Evaluating {self.subject} using {'CoT ' if use_cot else ''}MCP")
+        print(f"Evaluating {self.dataset_tag} using {'CoT ' if use_cot else ''}MCP")
         print(f"{'='*60}")
-        
+
         correct = 0
         total = len(self.dataset)
         results = []
-        
+
         for idx, example in enumerate(tqdm(self.dataset, desc="Evaluating")):
-            # Format the prompt
-            if use_cot:
-                prompt = self.format_question_with_cot(example)
-            else:
-                prompt = self.format_question(example)
-            
-            # Answer candidates are just the letters
-            answer_candidates = ["A", "B", "C", "D"]
-            return_candidates = [0, 1, 2, 3]  # Indices for mapping back
-            
-            # Get prediction
+            prompt = self.format_question_with_cot(example) if use_cot else self.format_question(example)
             try:
-                pred_idx = self.model.pred_MCP(
+                scores = self.model.scores_MCP(
                     prompt=prompt,
-                    answer_candidates=answer_candidates,
-                    return_candidates=return_candidates,
+                    answer_candidates=LETTERS,
                     system_prompt=self.config['evaluation']['system_prompt']
                 )
-                
-                # Ground truth
+                pred_idx = scores.index(max(scores))
                 gt_idx = example['answer']
-                
-                # Check if correct
                 is_correct = (pred_idx == gt_idx)
-                if is_correct:
-                    correct += 1
-                
-                # Store result
-                result = {
-                    'id': idx,
-                    'question': example['question'],
-                    'choices': example['choices'],
-                    'prediction': pred_idx,
-                    'ground_truth': gt_idx,
-                    'correct': is_correct,
-                    'pred_letter': chr(65 + pred_idx),
-                    'gt_letter': chr(65 + gt_idx)
-                }
-                results.append(result)
-                
-                # Print if verbose
-                if self.config['output']['verbose'] and idx < 5:  # Show first 5
+                correct += is_correct
+                margin, p_correct = score_stats(scores, gt_idx)
+
+                results.append(self._record(
+                    idx, example, scores=scores, margin=margin, p_correct=p_correct,
+                    prediction=pred_idx, ground_truth=gt_idx, correct=is_correct,
+                    pred_letter=LETTERS[pred_idx], gt_letter=LETTERS[gt_idx]))
+
+                if self.config['output']['verbose'] and idx < 5:
                     print(f"\nExample {idx}:")
                     print(f"Q: {example['question'][:100]}...")
-                    print(f"Pred: {chr(65 + pred_idx)} | GT: {chr(65 + gt_idx)} | {'✓' if is_correct else '✗'}")
-                    
+                    print(f"Pred: {LETTERS[pred_idx]} | GT: {LETTERS[gt_idx]} | margin {margin:+.3f} | "
+                          f"{'✓' if is_correct else '✗'}")
+
             except Exception as e:
                 print(f"\nError on example {idx}: {e}")
-                results.append({
-                    'id': idx,
-                    'error': str(e),
-                    'correct': False
-                })
-        
-        # Calculate metrics
+                results.append(self._record(idx, example, error=str(e), correct=False))
+
         accuracy = correct / total if total > 0 else 0
-        
-        print(f"\n{'='*60}")
-        print(f"Results for {self.subject}:")
-        print(f"  Total examples: {total}")
-        print(f"  Correct: {correct}")
-        print(f"  Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
-        print(f"{'='*60}")
-        
-        # Save results
-        if self.config['output']['save_predictions']:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"{self.subject}_{'cot_' if use_cot else ''}mcp_{timestamp}.json"
-            filepath = os.path.join(self.results_dir, filename)
-            
-            with open(filepath, 'w') as f:
-                json.dump({
-                    'config': self.config,
-                    'accuracy': accuracy,
-                    'correct': correct,
-                    'total': total,
-                    'results': results
-                }, f, indent=2)
-            
-            print(f"\nResults saved to: {filepath}")
-        
+        self._report(method, accuracy, correct, total)
+        self._save(method, accuracy, correct, total, results)
         return accuracy, results
-    
+
     def evaluate_likelihoods(self):
-        """Evaluate using raw likelihoods comparison"""
+        """Evaluate using raw likelihoods of each option's text."""
+        method = "likelihoods"
         print(f"\n{'='*60}")
-        print(f"Evaluating {self.subject} using raw likelihoods")
+        print(f"Evaluating {self.dataset_tag} using raw likelihoods")
         print(f"{'='*60}")
-        
+
         correct = 0
         total = len(self.dataset)
         results = []
-        
+
         for idx, example in enumerate(tqdm(self.dataset, desc="Evaluating")):
-            # Format the prompt without the answer
             prompt = self.format_question(example).replace("\nAnswer:", "")
-            
-            # Get likelihoods for each choice text
-            choices = example['choices']
-            likelihoods = self.model.pred_likelihoods(
-                prompt=prompt,
-                answer_candidates=choices,
-                system_prompt=self.config['evaluation']['system_prompt']
-            )
-            
-            # Find max likelihood
-            pred_idx = likelihoods.index(max(likelihoods))
-            gt_idx = example['answer']
-            
-            # Check if correct
-            is_correct = (pred_idx == gt_idx)
-            if is_correct:
-                correct += 1
-            
-            # Store result
-            result = {
-                'id': idx,
-                'question': example['question'],
-                'choices': example['choices'],
-                'likelihoods': likelihoods,
-                'prediction': pred_idx,
-                'ground_truth': gt_idx,
-                'correct': is_correct,
-                'pred_letter': chr(65 + pred_idx),
-                'gt_letter': chr(65 + gt_idx)
-            }
-            results.append(result)
-        
-        # Calculate metrics
+            try:
+                likelihoods = self.model.pred_likelihoods(
+                    prompt=prompt,
+                    answer_candidates=example['choices'],
+                    system_prompt=self.config['evaluation']['system_prompt']
+                )
+                pred_idx = likelihoods.index(max(likelihoods))
+                gt_idx = example['answer']
+                is_correct = (pred_idx == gt_idx)
+                correct += is_correct
+                margin, p_correct = score_stats(likelihoods, gt_idx)
+
+                results.append(self._record(
+                    idx, example, likelihoods=likelihoods, scores=likelihoods, margin=margin,
+                    p_correct=p_correct, prediction=pred_idx, ground_truth=gt_idx, correct=is_correct,
+                    pred_letter=LETTERS[pred_idx], gt_letter=LETTERS[gt_idx]))
+            except Exception as e:
+                print(f"\nError on example {idx}: {e}")
+                results.append(self._record(idx, example, error=str(e), correct=False))
+
         accuracy = correct / total if total > 0 else 0
-        
-        print(f"\n{'='*60}")
-        print(f"Results (Likelihoods):")
-        print(f"  Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
-        print(f"{'='*60}")
-        
+        self._report(method, accuracy, correct, total)
+        self._save(method, accuracy, correct, total, results)
         return accuracy, results
-    
+
     def evaluate_with_sampling(self, use_cot=False):
         """
-        Evaluate using top-k and top-p sampling
-        Model generates answer text, then extracts answer choice (A, B, C, D) from generated text
+        Evaluate using top-k and top-p sampling.
+        The model generates text and the answer letter is extracted from it. A reply with no
+        recognisable letter is recorded as unparsed and counted wrong (never defaulted to A).
         """
+        method = f"{'cot_' if use_cot else ''}sampling"
         print(f"\n{'='*60}")
-        print(f"Evaluating {self.subject} using sampling {'(CoT) ' if use_cot else ''}")
+        print(f"Evaluating {self.dataset_tag} using sampling {'(CoT) ' if use_cot else ''}")
         print(f"{'='*60}")
-        
-        # Get sampling parameters
+
         top_k = self.config['evaluation'].get('top_k', None)
         top_p = self.config['evaluation'].get('top_p', 1.0)
         temperature = self.config['evaluation'].get('temperature', 1.0)
         max_new_tokens = self.config['evaluation'].get('max_new_tokens', 50)
-        
-        print(f"Sampling parameters: top_k={top_k}, top_p={top_p}, temperature={temperature}")
-        
-        correct = 0
+        if use_cot:
+            max_new_tokens = self.config['evaluation'].get('max_new_tokens_cot', max(max_new_tokens, 512))
+
+        print(f"Sampling parameters: top_k={top_k}, top_p={top_p}, temperature={temperature}, "
+              f"max_new_tokens={max_new_tokens}")
+
+        correct = unparsed = 0
         total = len(self.dataset)
         results = []
-        
+
         for idx, example in enumerate(tqdm(self.dataset, desc="Evaluating")):
-            # Format prompt
-            if use_cot:
-                prompt = self.format_question_with_cot(example)
-            else:
-                prompt = self.format_question(example)
-            
+            prompt = self.format_question_with_cot(example) if use_cot else self.format_question(example)
             try:
-                # Generate text using sampling
                 generated_text = self.model.generate_with_sampling(
                     prompt=prompt,
                     max_new_tokens=max_new_tokens,
@@ -268,148 +347,100 @@ class MMLUEvaluator:
                     top_p=top_p,
                     temperature=temperature,
                     system_prompt=self.config['evaluation']['system_prompt'],
-                    stop_tokens=["\n\n", "\nAnswer:", "\n\nAnswer:"]
+                    # CoT needs room to reason, so it only stops at the token limit
+                    stop_tokens=None if use_cot else ["\n\n", "\nAnswer:", "\n\nAnswer:"]
                 )
-                
-                # Extract answer from generated text (look for A, B, C, D)
-                pred_letter = None
-                pred_idx = None
-                
-                # Try to extract answer letter from generated text
-                import re
-                # Find first occurrence of A, B, C, or D (possibly with parentheses or dots)
-                match = re.search(r'\b([ABCD])\b', generated_text.upper())
-                if match:
-                    pred_letter = match.group(1)
-                    pred_idx = ord(pred_letter) - ord('A')
-                else:
-                    # If not found, try to find pattern like "answer: A"
-                    match = re.search(r'(?:answer|choice|option)[:\s]+([ABCD])', generated_text.upper())
-                    if match:
-                        pred_letter = match.group(1)
-                        pred_idx = ord(pred_letter) - ord('A')
-                    else:
-                        # If still not found, use probability distribution of first token
-                        token_ids, probs = self.model.generate_next_token_probs(
-                            prompt=prompt,
-                            top_k=top_k,
-                            top_p=top_p,
-                            temperature=temperature,
-                            system_prompt=self.config['evaluation']['system_prompt']
-                        )
-                        # Find tokens corresponding to A, B, C, D
-                        choices = ['A', 'B', 'C', 'D']
-                        choice_probs = {}
-                        for choice in choices:
-                            choice_tokens = self.model.tokenizer.encode(choice, add_special_tokens=False)
-                            if choice_tokens and choice_tokens[0] in token_ids:
-                                token_idx = token_ids.index(choice_tokens[0])
-                                choice_probs[choice] = probs[token_idx]
-                        
-                        if choice_probs:
-                            pred_letter = max(choice_probs, key=choice_probs.get)
-                            pred_idx = ord(pred_letter) - ord('A')
-                        else:
-                            # If still not found, default to first option
-                            pred_idx = 0
-                            pred_letter = 'A'
-                
-                # Ensure pred_idx is within valid range
-                if pred_idx is None or pred_idx < 0 or pred_idx >= len(example['choices']):
-                    pred_idx = 0
-                    pred_letter = 'A'
-                
-                # Ground truth
+
+                pred_letter = extract_answer_letter(generated_text)
+                pred_idx = LETTERS.index(pred_letter) if pred_letter else None
+                unparsed += pred_letter is None
+
                 gt_idx = example['answer']
-                gt_letter = chr(65 + gt_idx)
-                
-                # Check if correct
                 is_correct = (pred_idx == gt_idx)
-                if is_correct:
-                    correct += 1
-                
-                # Store result
-                result = {
-                    'id': idx,
-                    'question': example['question'],
-                    'choices': example['choices'],
-                    'generated_text': generated_text,
-                    'prediction': pred_idx,
-                    'ground_truth': gt_idx,
-                    'correct': is_correct,
-                    'pred_letter': pred_letter,
-                    'gt_letter': gt_letter
-                }
-                results.append(result)
-                
-                # Print detailed information (if verbose)
+                correct += is_correct
+
+                results.append(self._record(
+                    idx, example, generated_text=generated_text, parsed=pred_letter is not None,
+                    prediction=pred_idx, ground_truth=gt_idx, correct=is_correct,
+                    pred_letter=pred_letter, gt_letter=LETTERS[gt_idx]))
+
                 if self.config['output']['verbose'] and idx < 5:
                     print(f"\nExample {idx}:")
                     print(f"Q: {example['question'][:100]}...")
                     print(f"Generated: {generated_text[:200]}...")
-                    print(f"Pred: {pred_letter} | GT: {gt_letter} | {'✓' if is_correct else '✗'}")
-                    
+                    print(f"Pred: {pred_letter} | GT: {LETTERS[gt_idx]} | {'✓' if is_correct else '✗'}")
+
             except Exception as e:
                 print(f"\nError on example {idx}: {e}")
                 import traceback
                 traceback.print_exc()
-                results.append({
-                    'id': idx,
-                    'error': str(e),
-                    'correct': False
-                })
-        
-        # 计算指标
+                results.append(self._record(idx, example, error=str(e), correct=False))
+
         accuracy = correct / total if total > 0 else 0
-        
+        self._report(method, accuracy, correct, total)
+        print(f"  Unparsed replies: {unparsed}/{total}")
+        self._save(method, accuracy, correct, total, results, extra={
+            'sampling_params': {'top_k': top_k, 'top_p': top_p, 'temperature': temperature,
+                                'max_new_tokens': max_new_tokens},
+            'unparsed': unparsed,
+        })
+        return accuracy, results
+
+    # ------------------------------------------------------------ reporting
+    def _report(self, method, accuracy, correct, total):
         print(f"\n{'='*60}")
-        print(f"Results for {self.subject} (Sampling):")
+        print(f"Results for {self.dataset_tag} ({method}):")
         print(f"  Total examples: {total}")
         print(f"  Correct: {correct}")
         print(f"  Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
         print(f"{'='*60}")
-        
-        # 保存结果
-        if self.config['output']['save_predictions']:
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filename = f"{self.subject}_{'cot_' if use_cot else ''}sampling_{timestamp}.json"
-            filepath = os.path.join(self.results_dir, filename)
-            
-            with open(filepath, 'w') as f:
-                json.dump({
-                    'config': self.config,
-                    'accuracy': accuracy,
-                    'correct': correct,
-                    'total': total,
-                    'sampling_params': {
-                        'top_k': top_k,
-                        'top_p': top_p,
-                        'temperature': temperature
-                    },
-                    'results': results
-                }, f, indent=2)
-            
-            print(f"\nResults saved to: {filepath}")
-        
-        return accuracy, results
-    
+
+    def _save(self, method, accuracy, correct, total, results, extra=None):
+        if self.source == 'flippoint':
+            by_cond = defaultdict(list)
+            for r in results:
+                by_cond[r.get('condition')].append(bool(r.get('correct')))
+            print("  Accuracy by condition: " + ", ".join(
+                f"{c} {sum(v)/len(v):.3f}" for c, v in by_cond.items() if v))
+        if not self.config['output']['save_predictions']:
+            return None
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        model_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", self.config['model']['model_id'])
+        tag = self.dataset_tag + ("_nopassage" if self.drop_passage else "")
+        filepath = os.path.join(self.results_dir, f"{model_tag}_{tag}_{method}_{timestamp}.json")
+        payload = {
+            'config': self.config,
+            'model_id': self.config['model']['model_id'],
+            'method': method,
+            'dataset': tag,
+            'drop_passage': self.drop_passage,
+            'accuracy': accuracy,
+            'correct': correct,
+            'total': total,
+            'results': results,
+        }
+        payload.update(extra or {})
+        with open(filepath, 'w') as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        print(f"\nResults saved to: {filepath}")
+        return filepath
+
     def analyze_errors(self, results):
         """Analyze error patterns"""
         errors = [r for r in results if not r.get('correct', True)]
-        
+
         if not errors:
             print("\nNo errors to analyze!")
             return
-        
+
         print(f"\nError Analysis ({len(errors)} errors):")
-        
-        # Group by predicted vs ground truth
+
         confusion = defaultdict(int)
         for error in errors:
-            if 'pred_letter' in error and 'gt_letter' in error:
-                key = f"{error['gt_letter']}->{error['pred_letter']}"
+            if error.get('gt_letter'):
+                key = f"{error['gt_letter']}->{error.get('pred_letter') or '?'}"
                 confusion[key] += 1
-        
-        print("\nConfusion Matrix (GT->Pred):")
+
+        print("\nConfusion Matrix (GT->Pred, ? = unparsed):")
         for key, count in sorted(confusion.items(), key=lambda x: x[1], reverse=True):
             print(f"  {key}: {count}")
