@@ -8,7 +8,8 @@ One-time setup
   modal secret create huggingface HF_TOKEN=hf_xxx
 
 Runs (only groups whose four conditions are all filled in are evaluated)
-  modal run modal_run.py --max-groups 2 --methods mcp       # smoke test: 2 groups, MCP only
+  modal run modal_run.py --smoke                            # pipeline test, no variants needed (numbers meaningless)
+  modal run modal_run.py --max-groups 2 --methods mcp       # first 2 real groups, MCP only
   modal run modal_run.py --pilot-only                       # pilot groups
   modal run modal_run.py                                    # everything that is complete
   modal run modal_run.py --models llama3.1-8b --methods mcp,likelihoods
@@ -67,11 +68,49 @@ def _results_root():
     return "/results" if not modal.is_local() else str(REPO / "results" / "modal_local")
 
 
+def make_smoke_items(src, dst, per_subject=2):
+    """
+    Placeholder groups for a pipeline test before any variant is written: O is the real MMLU question,
+    P / NP add a prefix, N is the next group's real O. The numbers mean nothing; the run only checks that
+    the models load and every method and tokenizer works (including US history passages).
+    """
+    groups = {}
+    with open(src, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                r = json.loads(line)
+                groups.setdefault(r["group_id"], {})[r["condition"]] = r
+    by_subject = {}
+    for gid in sorted(groups):
+        o = groups[gid]["O"]
+        if not o.get("exclude_reason", "").strip():
+            by_subject.setdefault(o["subject"], []).append(groups[gid])
+    out = []
+    for subject, gs in by_subject.items():
+        for g, nxt in zip(gs[:per_subject], gs[1:per_subject + 1]):
+            o, donor = g["O"], nxt["O"]
+            rows = {
+                "O": dict(o),
+                "P": dict(g["P"], question="Consider the following question. " + o["question"]),
+                "N": dict(g["N"], question=donor["question"], choices=list(donor["choices"]),
+                          answer=donor["answer"]),
+                "NP": dict(g["NP"], question="Consider the following question. " + donor["question"],
+                           choices=list(donor["choices"]), answer=donor["answer"]),
+            }
+            for c in CONDITIONS:
+                rows[c]["pilot"] = False
+                out.append(rows[c])
+    with open(dst, "w", encoding="utf-8") as f:
+        for r in out:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    return len(out) // 4
+
+
 # ---------------------------------------------------------------- GPU job: one model, several methods
 @app.function(image=image, gpu=GPU, volumes={"/cache": hf_cache, "/results": results_vol},
               secrets=[hf_secret], timeout=6 * 3600)
 def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_only=False,
-                   max_groups=0, subjects=None):
+                   max_groups=0, subjects=None, smoke=False):
     repo = _repo()
     os.chdir(repo)
     sys.path.insert(0, repo)
@@ -79,7 +118,13 @@ def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_onl
 
     model_path, model_id = MODELS[model_key]
     out_dir = os.path.join(_results_root(), run_name)
+    items_path = "data/flippoint/items.jsonl"
+    if smoke:
+        items_path = os.path.join("/tmp" if not modal.is_local() else out_dir, f"smoke_items_{model_key}.jsonl")
+        os.makedirs(os.path.dirname(items_path), exist_ok=True)
+        make_smoke_items("data/flippoint/items.jsonl", items_path)
     overrides = {
+        "dataset.flippoint_path": items_path,
         "model.path": model_path,
         "model.model_id": model_id,
         "model.device": "auto",
@@ -169,26 +214,34 @@ def _split(s):
 @app.local_entrypoint()
 def main(models: str = ",".join(MODELS), methods: str = "mcp,cot,likelihoods",
          drop_passage_methods: str = "mcp", pilot_only: bool = False, max_groups: int = 0,
-         subjects: str = "", run_name: str = "", n_boot: int = 5000):
+         subjects: str = "", run_name: str = "", n_boot: int = 5000, smoke: bool = False):
     model_keys, method_list, drop_list, subject_list = (
         _split(models), _split(methods), _split(drop_passage_methods), _split(subjects))
     unknown = [m for m in model_keys if m not in MODELS]
     if unknown:
         sys.exit(f"Unknown model key(s) {unknown}; choose from {list(MODELS)}")
 
-    n = count_complete_groups(pilot_only, subject_list)
-    if n == 0:
-        sys.exit("No complete groups to evaluate (O, P, N and NP must all be filled in). "
-                 "Run `python data/prepare_dataset.py check` to see progress. No GPU was started.")
-    if max_groups:
-        n = min(n, max_groups)
+    if smoke:
+        n = "6 placeholder"
+        pilot_only, subject_list = False, []
+        print("SMOKE TEST: placeholder variants built from real MMLU questions. "
+              "The numbers test the pipeline only and mean nothing.")
+    else:
+        n = count_complete_groups(pilot_only, subject_list)
+        if n == 0:
+            sys.exit("No complete groups to evaluate (O, P, N and NP must all be filled in). "
+                     "Run `python data/prepare_dataset.py check` to see progress, or test the pipeline "
+                     "with `modal run modal_run.py --smoke`. No GPU was started.")
+        if max_groups:
+            n = min(n, max_groups)
 
-    run_name = run_name or datetime.now().strftime("%Y%m%d_%H%M%S") + ("_pilot" if pilot_only else "")
+    run_name = run_name or datetime.now().strftime("%Y%m%d_%H%M%S") + (
+        "_smoke" if smoke else "_pilot" if pilot_only else "")
     print(f"Run {run_name}: {n} groups x 4 conditions, models {model_keys}, methods {method_list}, "
           f"no-passage methods {drop_list}, GPU {GPU}")
 
     calls = {k: evaluate_model.spawn(k, method_list, drop_list, run_name, pilot_only, max_groups,
-                                     subject_list) for k in model_keys}
+                                     subject_list, smoke) for k in model_keys}
     finished = 0
     for key, call in calls.items():
         try:
