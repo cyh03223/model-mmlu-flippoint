@@ -31,6 +31,10 @@ evaluation:
   top_p: 0.9  # Top-p (nucleus) sampling: keep minimum set of tokens with cumulative probability >= p (1.0 means no top-p filtering)
   max_new_tokens: 50  # Maximum number of new tokens when generating with sampling
   max_new_tokens_cot: 512  # CoT sampling needs room to reason before the final answer
+  # method "cot": few-shot chain of thought (greedy), then score "The answer is (A)" ... "(D)"
+  cot_prompts_path: "data/cot_prompts/mmlu_cot.json"
+  cot_max_new_tokens: 512
+  cot_batch_size: 8
 
 # Output Configuration
 output:

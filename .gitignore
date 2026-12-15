@@ -19,6 +19,7 @@ results/
 # ...but the FlipPoint dataset is source data and belongs in git
 !data/flippoint/*.json
 !data/flippoint/*.csv
+!data/cot_prompts/*.json
 data/raw/
 
 # IDE

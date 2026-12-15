@@ -63,8 +63,13 @@ python run_evaluation.py --dataset flippoint --method mcp --pilot-only        # 
 python run_evaluation.py --dataset flippoint --method mcp --drop-passage      # passage removed, stem only
 ```
 
-MCP, CoT-MCP and likelihoods save each option's score, the confidence `margin`
+MCP, CoT and likelihoods save each option's score, the confidence `margin`
 (log2 score of the correct option minus the best other option) and `p_correct`.
+
+`--method cot` is chain of thought, then score: five worked exemplars of the item's subject
+(`data/cot_prompts/`, from Chain-of-Thought Hub, MMLU dev questions) are put in front of the question, the
+model writes its reasoning by greedy decoding, then " The answer is (" is appended and "A)" ... "D)" are
+scored. Each result keeps the reasoning text and whether it ended with "The answer is" by itself.
 
 **3. Analyse.**
 
@@ -92,7 +97,7 @@ modal run modal_run.py --pilot-only                   # pilot groups
 modal run modal_run.py                                # all complete groups
 ```
 
-Default methods: MCP, CoT-MCP and likelihoods, plus MCP with passages removed. Weights are cached in the
+Default methods: MCP, CoT and likelihoods, plus MCP with passages removed. Weights are cached in the
 Modal volume `flippoint-hf-cache`; results go to the volume `flippoint-results` and are downloaded,
 with the analysis report, to `results/modal/<run-name>/`.
 
@@ -260,7 +265,9 @@ token_ids, probs = model.generate_next_token_probs(
 Evaluates by comparing log-likelihoods of answer candidates. The model predicts the answer with the highest likelihood.
 
 ### 2. Chain-of-Thought (CoT)
-Similar to MCP but with step-by-step reasoning prompts to encourage the model to think through the problem.
+Few-shot chain of thought with greedy decoding, then the answer letter is scored after "The answer is (".
+(The original variant, `evaluate_mcp(use_cot=True)`, scored the letters before any reasoning was written and
+mostly picked " A", the article; it now prints a warning.)
 
 ### 3. Likelihood-based Evaluation
 Directly compares log-likelihoods of full answer choices without formatting as multiple choice.

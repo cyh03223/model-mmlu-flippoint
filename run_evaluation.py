@@ -57,7 +57,7 @@ def main():
     if args.method == "mcp":
         accuracy, results = evaluator.evaluate_mcp(use_cot=False)
     elif args.method == "cot":
-        accuracy, results = evaluator.evaluate_mcp(use_cot=True)
+        accuracy, results = evaluator.evaluate_cot()
     elif args.method == "likelihoods":
         accuracy, results = evaluator.evaluate_likelihoods()
     elif args.method == "sampling":

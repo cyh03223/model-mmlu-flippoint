@@ -238,8 +238,16 @@ class MMLUEvaluator:
 
     # ------------------------------------------------------------ methods
     def evaluate_mcp(self, use_cot=False):
-        """Evaluate using multiple choice prompting (MCP): score the letters A-D after the prompt."""
+        """
+        Evaluate using multiple choice prompting (MCP): score the letters A-D after the prompt.
+        use_cot=True is the original repo's variant and is NOT a valid CoT measure: it scores the letters
+        right after "Let's think step by step:", where the model starts reasoning, so " A" (the article)
+        wins almost always. Use evaluate_cot() instead.
+        """
         method = f"{'cot_' if use_cot else ''}mcp"
+        if use_cot:
+            print("WARNING: evaluate_mcp(use_cot=True) scores the first word of the reasoning, not an "
+                  "answer. Use evaluate_cot() (method 'cot') for chain of thought.")
         print(f"\n{'='*60}")
         print(f"Evaluating {self.dataset_tag} using {'CoT ' if use_cot else ''}MCP")
         print(f"{'='*60}")
@@ -280,6 +288,78 @@ class MMLUEvaluator:
         accuracy = correct / total if total > 0 else 0
         self._report(method, accuracy, correct, total)
         self._save(method, accuracy, correct, total, results)
+        return accuracy, results
+
+    def _cot_prompt(self, example, exemplars):
+        """Few-shot CoT prompt in the exemplar format: Q / one-line options / 'A: Let's think step by step.'"""
+        options = " ".join(f"({LETTERS[i]}) {c}" for i, c in enumerate(example['choices']))
+        return f"{exemplars}\n\nQ: {example['question']}\n{options}\nA: Let's think step by step."
+
+    def evaluate_cot(self):
+        """
+        Chain of thought, then score: with five worked exemplars of the item's subject in front, the model
+        writes its reasoning by greedy decoding; then " The answer is (" is appended and the four
+        continuations "A)" ... "D)" are scored. This keeps a margin and p_correct, like MCP.
+        """
+        method = "cot"
+        ev = self.config['evaluation']
+        path = ev.get('cot_prompts_path', 'data/cot_prompts/mmlu_cot.json')
+        with open(path, encoding="utf-8") as f:
+            exemplars = json.load(f)
+        missing = sorted({ex.get('subject') or self.subject for ex in self.dataset} - set(exemplars))
+        if missing:
+            raise ValueError(f"No CoT exemplars for {missing} in {path}")
+        max_new = ev.get('cot_max_new_tokens', 512)
+        batch_size = ev.get('cot_batch_size', 8)
+
+        print(f"\n{'='*60}")
+        print(f"Evaluating {self.dataset_tag} using few-shot CoT, then scoring the answer letter "
+              f"(greedy, max {max_new} new tokens, batch {batch_size})")
+        print(f"{'='*60}")
+
+        prompts = [self._cot_prompt(ex, exemplars[ex.get('subject') or self.subject]) for ex in self.dataset]
+        bar = tqdm(total=len(prompts), desc="Reasoning")
+        generations = self.model.generate_greedy(prompts, max_new_tokens=max_new,
+                                                 stop_strings=["The answer is", "\n\nQ:"],
+                                                 batch_size=batch_size, progress=bar.update)
+        bar.close()
+
+        correct = finished = 0
+        total = len(self.dataset)
+        results = []
+        for idx, (example, prompt, gen) in enumerate(tqdm(list(zip(self.dataset, prompts, generations)),
+                                                          desc="Scoring")):
+            try:
+                # reasoning = text before the model's own "The answer is" (or before it starts a new "Q:")
+                cut = [gen.find(s) for s in ("The answer is", "\n\nQ:") if gen.find(s) >= 0]
+                reasoning = gen[:min(cut)] if cut else gen
+                done = bool(cut) and gen.find("The answer is") == min(cut)
+                finished += done
+                context = prompt + reasoning.rstrip() + " The answer is ("
+                scores = [self.model.continuation_logprob(context, f"{L})") for L in LETTERS]
+                pred_idx = scores.index(max(scores))
+                gt_idx = example['answer']
+                is_correct = (pred_idx == gt_idx)
+                correct += is_correct
+                margin, p_correct = score_stats(scores, gt_idx)
+                results.append(self._record(
+                    idx, example, reasoning=reasoning.strip(), reasoning_finished=done,
+                    scores=scores, margin=margin, p_correct=p_correct, prediction=pred_idx,
+                    ground_truth=gt_idx, correct=is_correct,
+                    pred_letter=LETTERS[pred_idx], gt_letter=LETTERS[gt_idx]))
+            except Exception as e:
+                print(f"\nError on example {idx}: {e}")
+                results.append(self._record(idx, example, error=str(e), correct=False))
+
+        accuracy = correct / total if total > 0 else 0
+        self._report(method, accuracy, correct, total)
+        print(f"  Reasoning ended with 'The answer is': {finished}/{total} "
+              f"(the rest hit the token limit or started a new question)")
+        self._save(method, accuracy, correct, total, results, extra={
+            'cot_params': {'prompts': path, 'max_new_tokens': max_new, 'batch_size': batch_size,
+                           'decoding': 'greedy'},
+            'reasoning_finished': finished,
+        })
         return accuracy, results
 
     def evaluate_likelihoods(self):

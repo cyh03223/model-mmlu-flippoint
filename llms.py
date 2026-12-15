@@ -1,3 +1,4 @@
+import math
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from utils import log_likelihood, sample_with_top_k_top_p, apply_top_k_top_p
@@ -53,6 +54,53 @@ class LLMs:
         pred = self.scores_MCP(prompt, answer_candidates, system_prompt)
         return return_candidates[pred.index(max(pred))]
     
+    def generate_greedy(self, prompts, max_new_tokens=512, stop_strings=None, batch_size=8, progress=None):
+        """
+        Greedy (deterministic) generation for a list of raw prompts, batched with left padding and
+        the model's KV cache. Returns only the newly generated text of each prompt.
+        """
+        tok = self.tokenizer
+        if tok.pad_token is None:
+            tok.pad_token = tok.eos_token
+        old_side, tok.padding_side = tok.padding_side, "left"
+        outs = []
+        try:
+            for i in range(0, len(prompts), batch_size):
+                batch = prompts[i:i + batch_size]
+                enc = tok(batch, return_tensors="pt", padding=True).to(self.device)
+                with torch.no_grad():
+                    gen = self.model.generate(
+                        **enc, max_new_tokens=max_new_tokens, do_sample=False,
+                        temperature=None, top_p=None, top_k=None,
+                        stop_strings=stop_strings, tokenizer=tok, pad_token_id=tok.pad_token_id)
+                outs += tok.batch_decode(gen[:, enc["input_ids"].shape[1]:], skip_special_tokens=True)
+                if progress:
+                    progress(len(batch))
+        finally:
+            tok.padding_side = old_side
+        return outs
+
+    def continuation_logprob(self, context, continuation):
+        """
+        Total log2-probability of `continuation` written directly after `context` (no space added).
+        Tokens are compared on the full string, so a continuation that merges with the end of the
+        context (e.g. "(" + "A)" -> "(A", ")") is still scored correctly.
+        """
+        tok = self.tokenizer
+        ctx_ids = tok(context)["input_ids"]
+        full_ids = tok(context + continuation)["input_ids"]
+        k = 0
+        while k < min(len(ctx_ids), len(full_ids)) and ctx_ids[k] == full_ids[k]:
+            k += 1
+        n = len(full_ids) - k
+        if n <= 0:
+            raise ValueError(f"continuation {continuation!r} adds no tokens")
+        with torch.no_grad():
+            logits = self.model(torch.tensor([full_ids], device=self.device), logits_to_keep=n + 1).logits[0]
+        logp = torch.log_softmax(logits[:-1].float(), dim=-1)
+        target = torch.tensor(full_ids[k:], device=logp.device)
+        return float(logp[torch.arange(n, device=logp.device), target].sum()) / math.log(2)
+
     def pred_likelihoods(self, prompt, answer_candidates, system_prompt="You are a helpful assistant."):
         context = self.format_prompt(prompt, system_prompt)
         return [self.calculate_loglikelihood(context, ans) for ans in answer_candidates]

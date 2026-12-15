@@ -14,7 +14,8 @@ Runs (only groups whose four conditions are all filled in are evaluated)
   modal run modal_run.py                                    # everything that is complete
   modal run modal_run.py --models llama3.1-8b --methods mcp,likelihoods
 
-By default each model runs MCP, CoT-MCP and likelihoods, plus MCP with the passages removed.
+By default each model runs MCP, CoT (few-shot reasoning, then the letter is scored) and likelihoods,
+plus MCP with the passages removed.
 Sampling methods are opt-in (--methods mcp,sampling,sampling_cot): they are slower and give no margin.
 """
 
@@ -143,7 +144,7 @@ def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_onl
 
     runners = {
         "mcp": lambda: evaluator.evaluate_mcp(use_cot=False),
-        "cot": lambda: evaluator.evaluate_mcp(use_cot=True),
+        "cot": evaluator.evaluate_cot,
         "likelihoods": evaluator.evaluate_likelihoods,
         "sampling": lambda: evaluator.evaluate_with_sampling(use_cot=False),
         "sampling_cot": lambda: evaluator.evaluate_with_sampling(use_cot=True),
