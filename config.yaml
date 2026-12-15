@@ -33,7 +33,7 @@ evaluation:
   max_new_tokens_cot: 512  # CoT sampling needs room to reason before the final answer
   # method "cot": few-shot chain of thought (greedy), then score "The answer is (A)" ... "(D)"
   cot_prompts_path: "data/cot_prompts/mmlu_cot.json"
-  cot_max_new_tokens: 512
+  cot_max_new_tokens: 256  # finished reasoning in the smoke test was <=111 words; 256 caps repetition loops
   cot_batch_size: 8
 
 # Output Configuration
