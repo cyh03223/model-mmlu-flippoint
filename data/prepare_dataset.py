@@ -182,6 +182,13 @@ def suggest_dependence(question):
 # MMLU test items whose stem does not match the passage they ship with (found by hand, Dec 2026).
 # They cannot be answered as intended, so they are excluded and never drawn as replacements.
 KNOWN_MMLU_ERRORS = {
+    "high_school_biology": {
+        51: "MMLU error: the correct option (A) is just the digit 0; its text is missing",
+        292: "MMLU error: AB blood type is codominance (A), but the answer key says polygenic (C)",
+    },
+    "high_school_chemistry": {
+        183: "MMLU error: the stem is only the equation S(s) + O2(g) -> SO2(g); the question itself is missing",
+    },
     "high_school_us_history": {
         17: "MMLU error: stem asks about a third excerpt whose text is missing (only its citation)",
         21: "MMLU error: stem asks about Federalist #15, passage is Col. Samuel Thomas testimony",
