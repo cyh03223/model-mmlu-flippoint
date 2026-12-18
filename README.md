@@ -44,6 +44,8 @@ Subjects: high school biology, chemistry and US history, 80 groups each (the fir
 ```bash
 python data/prepare_dataset.py sample     # draw + auto-screen (needs Hugging Face access; --force to overwrite)
 python data/prepare_dataset.py check      # progress, errors and balance checks while you write variants
+python data/prepare_dataset.py check --results results/modal/<run>   # also flag groups whose N was much
+                                         # easier than O on that run (rows edited since the run are skipped)
 python data/prepare_dataset.py replace    # swap out groups whose O row has an exclude_reason
 python data/prepare_dataset.py upgrade    # bring an older items.jsonl up to date without touching your edits
 ```
@@ -70,6 +72,13 @@ MCP, CoT and likelihoods save each option's score, the confidence `margin`
 (`data/cot_prompts/`, from Chain-of-Thought Hub, MMLU dev questions) are put in front of the question, the
 model writes its reasoning by greedy decoding, then " The answer is (" is appended and "A)" ... "D)" are
 scored. Each result keeps the reasoning text and whether it ended with "The answer is" by itself.
+
+`--method likelihoods` is a cloze score: the prompt is `Question: ...\nAnswer:` with no option list, and each
+option's text is scored as the continuation, as log2 probability per character (length-normalised, like
+`acc_norm` in lm-evaluation-harness). Its `margin` is therefore in bits per character, not comparable with
+the MCP or CoT margins. The raw total (`logprob_total`) and token counts are saved as well. (Before
+2026-12-18 this method listed the options in the prompt and averaged per token, which let the model copy
+the option text and put pilot accuracy near chance.)
 
 **3. Analyse.**
 
@@ -171,7 +180,7 @@ python run_evaluation.py --method <method> [options]
 
 - `mcp`: Multiple Choice Prompting (default)
 - `cot`: Chain-of-Thought reasoning
-- `likelihoods`: Likelihood-based evaluation
+- `likelihoods`: Cloze likelihood of each option's text, per character
 - `sampling`: Sampling-based generation
 - `sampling_cot`: Sampling with Chain-of-Thought
 

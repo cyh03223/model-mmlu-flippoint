@@ -22,7 +22,8 @@ def strip_passage(question):
 
 def score_stats(scores, gt_idx):
     """
-    scores: mean log2-probability per option (from utils.log_likelihood).
+    scores: one log2-based score per option (MCP/CoT: log2 probability of the letter;
+            likelihoods: log2 probability per character of the option text).
     margin    = score(correct) - max score(other options), in log2 units
     p_correct = probability of the correct option after renormalising over the options
     """
@@ -362,34 +363,50 @@ class MMLUEvaluator:
         })
         return accuracy, results
 
+    def format_question_cloze(self, example):
+        """Cloze prompt for the likelihoods method: the question without the lettered option list.
+
+        Listing the options and then scoring their text lets the model copy it from the prompt, so the
+        score tracks how copyable an option is (its length) more than whether it is right."""
+        return f"Question: {example['question']}\nAnswer:"
+
     def evaluate_likelihoods(self):
-        """Evaluate using raw likelihoods of each option's text."""
+        """Score each option's text as the continuation of a cloze prompt (no option list in the prompt).
+
+        score = total log2-probability of " <option>" / number of characters in it (bits per character),
+        i.e. length-normalised like acc_norm in lm-evaluation-harness. The raw total and the token count
+        are saved too, so other normalisations can be computed later without rerunning."""
         method = "likelihoods"
         print(f"\n{'='*60}")
-        print(f"Evaluating {self.dataset_tag} using raw likelihoods")
+        print(f"Evaluating {self.dataset_tag} using cloze likelihoods (bits per character)")
         print(f"{'='*60}")
 
         correct = 0
         total = len(self.dataset)
         results = []
+        system_prompt = self.config['evaluation']['system_prompt']
 
         for idx, example in enumerate(tqdm(self.dataset, desc="Evaluating")):
-            prompt = self.format_question(example).replace("\nAnswer:", "")
+            context = self.model.format_prompt(self.format_question_cloze(example), system_prompt)
             try:
-                likelihoods = self.model.pred_likelihoods(
-                    prompt=prompt,
-                    answer_candidates=example['choices'],
-                    system_prompt=self.config['evaluation']['system_prompt']
-                )
-                pred_idx = likelihoods.index(max(likelihoods))
+                raw, n_tokens, scores = [], [], []
+                for choice in example['choices']:
+                    cont = " " + str(choice).strip()
+                    bits = self.model.continuation_logprob(context, cont)
+                    raw.append(bits)
+                    n_tokens.append(len(self.model.tokenizer(context + cont)["input_ids"])
+                                    - len(self.model.tokenizer(context)["input_ids"]))
+                    scores.append(bits / max(1, len(cont.strip())))
+                pred_idx = scores.index(max(scores))
                 gt_idx = example['answer']
                 is_correct = (pred_idx == gt_idx)
                 correct += is_correct
-                margin, p_correct = score_stats(likelihoods, gt_idx)
+                margin, p_correct = score_stats(scores, gt_idx)
 
                 results.append(self._record(
-                    idx, example, likelihoods=likelihoods, scores=likelihoods, margin=margin,
-                    p_correct=p_correct, prediction=pred_idx, ground_truth=gt_idx, correct=is_correct,
+                    idx, example, scores=scores, score_unit="log2 prob per character",
+                    logprob_total=raw, n_tokens=n_tokens, margin=margin, p_correct=p_correct,
+                    prediction=pred_idx, ground_truth=gt_idx, correct=is_correct,
                     pred_letter=LETTERS[pred_idx], gt_letter=LETTERS[gt_idx]))
             except Exception as e:
                 print(f"\nError on example {idx}: {e}")

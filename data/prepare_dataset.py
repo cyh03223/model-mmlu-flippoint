@@ -197,6 +197,7 @@ KNOWN_MMLU_ERRORS = {
         116: "MMLU error: stem names Susan B. Anthony, passage is King's Letter from a Birmingham Jail",
         175: "MMLU error: stem asks about Martin Luther King, passage is Andrew Jackson on Indian removal (1829)",
         194: "MMLU error: stem asks about Martin Luther King, passage is Andrew Jackson on Indian removal (1829)",
+        6: "MMLU error: answer key says B (Washington accepted the Federalist endorsement); A is the accurate statement",
     },
 }
 
@@ -389,6 +390,49 @@ def jaccard(a, b):
     return len(ta & tb) / len(ta | tb) if ta | tb else 0.0
 
 
+# ---------------------------------------------------------------- pilot difficulty gap
+GAP_METHODS = ("mcp", "cot")  # the scored, with-passage methods; likelihoods and no-passage runs are left out
+
+
+def pilot_gap_warnings(results_dir, groups, acc_gap, margin_gap):
+    """Compare O and N on a finished run: mean accuracy and margin over every model x method in GAP_METHODS.
+
+    Only rows whose question text still matches the current items are used, so a stale run (items edited
+    since) cannot flag a group that has already been rewritten. Returns (warnings, n_compared, n_stale)."""
+    import glob
+    per = defaultdict(lambda: defaultdict(list))  # gid -> cond -> [(correct, margin)]
+    stale = set()
+    files = sorted(glob.glob(os.path.join(results_dir, "*.json")))
+    if not files:
+        return [f"--results {results_dir}: no result JSON files found"], 0, 0
+    for f in files:
+        with open(f, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if d.get("method") not in GAP_METHODS or d.get("drop_passage"):
+            continue
+        for r in d.get("results", []):
+            g = groups.get(r.get("group_id"), {})
+            cur = g.get(r.get("condition"))
+            if r.get("condition") not in ("O", "N") or cur is None or "margin" not in r:
+                continue
+            if cur["question"].strip() != r["question"].strip() or list(cur["choices"]) != list(r["choices"]):
+                stale.add(r["group_id"])
+                continue
+            per[r["group_id"]][r["condition"]].append((bool(r["correct"]), float(r["margin"])))
+    out, n = [], 0
+    for gid in sorted(per):
+        if gid in stale or not per[gid]["O"] or not per[gid]["N"]:
+            continue
+        n += 1
+        acc = {c: sum(x for x, _ in per[gid][c]) / len(per[gid][c]) for c in ("O", "N")}
+        mar = {c: sum(m for _, m in per[gid][c]) / len(per[gid][c]) for c in ("O", "N")}
+        if acc["N"] - acc["O"] >= acc_gap - 1e-9 or mar["N"] - mar["O"] >= margin_gap:
+            out.append(f"{gid}/N: easier than O on the pilot run (accuracy O {acc['O']:.2f} vs N {acc['N']:.2f}, "
+                       f"margin O {mar['O']:+.1f} vs N {mar['N']:+.1f} bits); make N harder by human judgment, "
+                       f"not by tuning it to these models")
+    return out, n, len(stale)
+
+
 def cmd_check(a):
     items = read_jsonl(paths(a.out)["items"])
     groups = defaultdict(dict)
@@ -468,6 +512,11 @@ def cmd_check(a):
         sims[subj]["N~NP"].append(jaccard(N["question"], NP["question"]))
         sims[subj]["O~N"].append(j_on)
 
+    if a.results:
+        gap, n_cmp, n_stale = pilot_gap_warnings(a.results, groups, a.max_acc_gap, a.max_margin_gap)
+        warnings.extend(gap)
+        print(f"pilot difficulty gap ({a.results}): {n_cmp} groups compared, {n_stale} skipped because their "
+              f"items changed after that run, {len(gap)} flagged")
     print(f"{'subject':32} {'groups':>6} {'complete':>8}  N answer pos   mean Jaccard O~P / N~NP / O~N")
     for subj in sorted(by_subject):
         c = by_subject[subj]
@@ -549,6 +598,13 @@ def main():
     c = sub.add_parser("check")
     c.add_argument("--out", default="data/flippoint")
     c.add_argument("--max-messages", type=int, default=40)
+    c.add_argument("--results", default=None,
+                   help="a run folder with evaluator JSON files (e.g. results/modal/<run>); flags groups whose "
+                        "N came out much easier than O on the models in that run")
+    c.add_argument("--max-acc-gap", type=float, default=1 / 3,
+                   help="flag a group when N accuracy - O accuracy reaches this (default 1/3)")
+    c.add_argument("--max-margin-gap", type=float, default=3.0,
+                   help="flag a group when mean N margin - O margin (bits) reaches this (default 3)")
     c.set_defaults(func=cmd_check)
 
     u = sub.add_parser("upgrade", aliases=["add-fields"])
