@@ -39,6 +39,9 @@ Each **group** holds one MMLU test question and three variants:
 
 Subjects: high school biology, chemistry and US history, 80 groups each (the first 20 per subject are the pilot).
 
+Write P, N and NP by the rules in [`data/AUTHORING.md`](data/AUTHORING.md). The pilot groups are a development
+set (they were revised after seeing model scores); main results come from the other 180 groups only.
+
 **1. Data** (`data/`). `data/flippoint/` is already generated (seed 2026); regenerate or maintain it with:
 
 ```bash

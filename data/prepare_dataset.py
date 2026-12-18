@@ -185,6 +185,8 @@ KNOWN_MMLU_ERRORS = {
     "high_school_biology": {
         51: "MMLU error: the correct option (A) is just the digit 0; its text is missing",
         292: "MMLU error: AB blood type is codominance (A), but the answer key says polygenic (C)",
+        114: "MMLU error: answer key says Porifera (B) has a true coelom; sponges have none, Annelida (C) is correct",
+        49: "MMLU error: answer key says ozone destruction (C) is a biotic factor; the biotic one is the food resource (D)",
     },
     "high_school_chemistry": {
         183: "MMLU error: the stem is only the equation S(s) + O2(g) -> SO2(g); the question itself is missing",
@@ -492,6 +494,10 @@ def cmd_check(a):
         lo, hi = (0.7, 1.4) if O.get("has_passage") else (0.5, 2.0)  # passages must match more tightly
         if not lo <= ratio <= hi:
             warnings.append(f"{gid}/N: length ratio to O = {ratio:.2f} (target {lo}-{hi})")
+        o_right = str(O["choices"][O["answer"]]).strip().lower()
+        if o_right in [str(c).strip().lower() for c in N["choices"]]:
+            errors.append(f"{gid}/N: O's correct option {O['choices'][O['answer']]!r} appears among N's options "
+                          f"(a memorized answer text would carry over; see data/AUTHORING.md)")
         if N["answer"] != O["answer"]:
             warnings.append(f"{gid}/N: correct answer at {'ABCD'[N['answer']]}, O has it at "
                             f"{'ABCD'[O['answer']]} (keep same position to cancel letter bias)")
