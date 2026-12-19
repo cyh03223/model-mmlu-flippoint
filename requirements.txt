@@ -6,3 +6,4 @@ tqdm>=4.66.0
 PyYAML>=6.0
 numpy>=1.24.0
 pandas>=2.0.0
+peft>=0.17

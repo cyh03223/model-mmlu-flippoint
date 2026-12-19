@@ -122,6 +122,25 @@ Default methods: MCP, CoT and likelihoods, plus MCP with passages removed. Weigh
 Modal volume `flippoint-hf-cache`; results go to the volume `flippoint-results` and are downloaded,
 with the analysis report, to `results/modal/<run-name>/`.
 
+**Positive control** (does CI detect contamination that is known to be there?). The design, the split and the
+decision rules are fixed in [data/contamination/PREREGISTRATION.md](data/contamination/PREREGISTRATION.md)
+before any contaminated model is trained. Half of the 180 main groups (`data/contamination/split.json`) have
+their O item put into a LoRA fine-tune of Llama-3.1-8B 0, 1, 4 or 16 times, on the same background text; the
+other half is the clean control.
+
+```bash
+python contamination.py show        # the split, its balance, the two leak templates
+python contamination.py leakage     # no unseen question shares a 13-gram with another cluster's contaminated O
+modal run contamination_finetune.py --doses 16 --max-steps 5        # quick test (adapter D16-test)
+modal run contamination_finetune.py                                  # adapters D0, D1, D4, D16
+modal run modal_run.py --final --models llama3.1-8b --adapters base,D0,D1,D4,D16 --drop-passage-methods ""
+```
+
+Adapters live on the Modal volume `flippoint-adapters`; their manifests (settings, loss curve, O-item loss
+before and after training) are copied to `results/contamination/`. With `--adapters` the report adds the
+contaminated / clean strata and the primary test: the change from the base model in CI, contaminated half
+minus clean half, per adapter.
+
 ## Installation
 
 1. Clone the repository:
@@ -272,11 +291,14 @@ token_ids, probs = model.generate_next_token_probs(
 ├── mmlu_evaluator.py     # MMLU / FlipPoint evaluator class
 ├── analyze_flippoint.py  # CI, content effect, FlipPoint, cluster bootstrap
 ├── modal_run.py          # run all three models on Modal GPUs, then analyse
+├── contamination.py      # positive control: split, leak templates, leakage check
+├── contamination_finetune.py  # positive control: LoRA fine-tunes on Modal
 ├── llms.py               # LLM wrapper class with sampling support
 ├── utils.py              # Utility functions including sampling
 ├── data/
 │   ├── prepare_dataset.py  # sample / check / replace / upgrade the four-condition data
-│   └── flippoint/          # items.jsonl (to fill in), reserve, screening log, manifest
+│   ├── flippoint/          # items.jsonl (to fill in), reserve, screening log, manifest
+│   └── contamination/      # split.json and PREREGISTRATION.md for the positive control
 └── results/              # Output directory for results
 ```
 

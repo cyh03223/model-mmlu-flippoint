@@ -23,9 +23,20 @@ together, other groups are their own cluster, and the "all" stratum resamples wi
 The metric is the confidence margin (log2 score of the correct option minus the best other option) when the
 run has option scores (mcp, cot, likelihoods), else 0/1 correctness (sampling).
 
+Positive control (--split data/contamination/split.json; see contamination_finetune.py)
+  Runs whose model id ends in "+<adapter>" (e.g. Llama-3.1-8B+D16) come from a model fine-tuned on the O items
+  of the contaminated half. With --split the report adds
+    strata split:contaminated / split:clean (and per subject), and for every adapter run that has a base-model
+    run of the same method in the same files, per group d<X> = X(adapter) - X(base):
+    the primary test   mean dCI(contaminated) - mean dCI(clean) (clusters resampled independently per half;
+                       Holm-adjusted over the adapters other than D0 of each model x method),
+    the manipulation check   dO per half, and dO(contaminated) - dO(clean),
+    transfer   dN(contaminated) - dN(clean): did learning O also lift its matched novel question?
+
 Examples
   python analyze_flippoint.py results/*flippoint*.json
   python analyze_flippoint.py results/*.json --metric p_correct --out results/flippoint_summary.csv
+  python analyze_flippoint.py results/modal/RUN/*.json --split data/contamination/split.json
 """
 
 import argparse
@@ -54,11 +65,13 @@ def load_runs(paths):
             print(f"skip {path}: not a FlipPoint result file", file=sys.stderr)
             continue
         run_name = f"{run['model_id']} | {run['method']}" + (" | no passage" if run.get("drop_passage") else "")
+        base_model, _, adapter = run["model_id"].partition("+")
         for r in res:
             if "error" in r:
                 continue
             rows.append({
                 "run": run_name, "model": run["model_id"], "method": run["method"],
+                "base_model": base_model, "adapter": adapter or "base",
                 "drop_passage": bool(run.get("drop_passage")), "file": os.path.basename(path),
                 "group_id": r["group_id"], "condition": r["condition"], "subject": r["subject"],
                 "cluster": r.get("passage_id") or r["group_id"],
@@ -123,23 +136,30 @@ def flip_points(stats):
 
 
 # ---------------------------------------------------------------- strata
-def strata(table):
+def strata(table, split=None):
     yield "all", table
     for subj, sub in table.groupby("subject"):
         yield subj, sub
         if sub.passage_dependence.notna().any():
             for lab, part in sub.groupby(sub.passage_dependence.fillna("unlabelled")):
                 yield f"{subj} [{lab}]", part
+    if split:
+        half = table.group_id.map(split["half_of"])
+        for h in ("contaminated", "clean"):
+            yield f"split:{h}", table[half == h]
+        for subj, sub in table.groupby("subject"):
+            for h in ("contaminated", "clean"):
+                yield f"{subj} [split:{h}]", sub[sub.group_id.map(split["half_of"]) == h]
 
 
-def summarise(df, metric, n_boot, seed, min_groups):
+def summarise(df, metric, n_boot, seed, min_groups, split=None):
     out = []
     rng = np.random.default_rng(seed)
     for run, rdf in df.groupby("run", sort=True):
         m = metric if rdf[metric].notna().all() else "correct"
         table = group_table(rdf, m)
         acc = group_table(rdf, "correct")
-        for name, part in strata(table):
+        for name, part in strata(table, split):
             if len(part) < min_groups:
                 continue
             stats = cluster_bootstrap(part, QUANTITIES, n_boot, rng)
@@ -177,6 +197,102 @@ def passage_effect(df, metric):
     return pd.DataFrame(rows)
 
 
+# ---------------------------------------------------------------- positive control
+def boot_draws(g, col, n_boot, rng):
+    """Bootstrap draws of the mean of one column (clusters resampled within subject)."""
+    sums = np.zeros(n_boot)
+    counts = np.zeros(n_boot)
+    for _, sub in g.groupby("subject"):
+        per = sub.groupby("cluster")[col].agg(["sum", "count"])
+        idx = rng.integers(0, len(per), size=(n_boot, len(per)))
+        sums += per["sum"].to_numpy()[idx].sum(axis=1)
+        counts += per["count"].to_numpy()[idx].sum(axis=1)
+    return sums / counts
+
+
+def diff_test(a, b, col, n_boot, rng):
+    """mean(a) - mean(b) for two disjoint sets of groups, each resampled on its own."""
+    d = boot_draws(a, col, n_boot, rng) - boot_draws(b, col, n_boot, rng)
+    est = a[col].mean() - b[col].mean()
+    lo, hi = np.percentile(d, [2.5, 97.5])
+    p = min(1.0, 2 * min((d <= 0).mean(), (d >= 0).mean()))
+    return est, lo, hi, p
+
+
+def holm(pvals):
+    order = sorted(range(len(pvals)), key=lambda i: pvals[i])
+    adj, running = [0.0] * len(pvals), 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (len(pvals) - rank) * pvals[i]))
+        adj[i] = running
+    return adj
+
+
+def positive_control(df, metric, split, n_boot, seed):
+    """
+    For every adapter run with a base-model run of the same method in the same files, per group:
+        d<X> = X(adapter) - X(base)   for X in O, P, N, NP, CI, para_O, para_N
+    Primary test:   mean dCI(contaminated) - mean dCI(clean)
+        (a difference of changes, so a chance difference between the halves at baseline cancels out, and a
+        change that fine-tuning causes everywhere cancels through the clean half)
+    Manipulation check: dO per half and dO(contaminated) - dO(clean).
+    """
+    rng = np.random.default_rng(seed + 1)
+    half_of = split["half_of"]
+    cols = list(CONDITIONS) + ["CI", "para_O", "para_N"]
+    tables = {}
+    for run, rdf in df.groupby("run", sort=True):
+        m = metric if rdf[metric].notna().all() else "correct"
+        t = group_table(rdf, m)
+        t["half"] = t.group_id.map(half_of)
+        first = rdf.iloc[0]
+        tables[(first.base_model, first.adapter, first.method, first.drop_passage)] = (run, m, t[t.half.notna()])
+    rows = []
+    for (base, adapter, method, drop), (run, m, t) in sorted(tables.items()):
+        ref = tables.get((base, "base", method, drop))
+        if adapter == "base" or not ref or ref[1] != m:
+            continue
+        b = ref[2].set_index("group_id")[cols]
+        delta = (t.set_index("group_id")[cols] - b).dropna()
+        delta = delta.join(t.set_index("group_id")[["subject", "cluster", "half"]]).reset_index()
+        cont, clean = delta[delta.half == "contaminated"], delta[delta.half == "clean"]
+        row = {"run": run, "base_model": base, "adapter": adapter, "method": method, "drop_passage": drop,
+               "metric": m, "groups_contaminated": len(cont), "groups_clean": len(clean)}
+        for h, part in (("contaminated", cont), ("clean", clean)):
+            st = cluster_bootstrap(part, cols, n_boot, rng)
+            for c in cols:
+                row[f"d{c}_{h}"], row[f"d{c}_{h}_lo"], row[f"d{c}_{h}_hi"], row[f"d{c}_{h}_p"] = st[c]
+        for c in ("CI", "O", "para_O", "N"):
+            est, lo, hi, p = diff_test(cont, clean, c, n_boot, rng)
+            row[f"d{c}_diff"], row[f"d{c}_diff_lo"], row[f"d{c}_diff_hi"], row[f"d{c}_diff_p"] = est, lo, hi, p
+        rows.append(row)
+    out = pd.DataFrame(rows)
+    if not out.empty:
+        out["dCI_diff_p_holm"] = np.nan
+        tested = out[out.adapter != "D0"]
+        for _, idx in tested.groupby(["base_model", "method", "drop_passage"]).groups.items():
+            out.loc[idx, "dCI_diff_p_holm"] = holm(out.loc[idx, "dCI_diff_p"].tolist())
+    return out
+
+
+def print_positive_control(pc):
+    if pc.empty:
+        print("\n=== Positive control: no adapter run has a base-model run of the same method in these files")
+        return
+    print("\n=== Positive control (change from the base model, per group; 95% cluster-bootstrap intervals)")
+    print("    primary test: dCI contaminated - dCI clean   (Holm over adapters other than D0, per model x method)")
+    for _, r in pc.sort_values(["base_model", "method", "drop_passage", "adapter"]).iterrows():
+        holm_p = "" if pd.isna(r.dCI_diff_p_holm) else f"  Holm p={r.dCI_diff_p_holm:.3f}"
+        print(f"\n  {r.run}")
+        print(f"    primary  dCI cont - clean  {fmt(r.dCI_diff, r.dCI_diff_lo, r.dCI_diff_hi)}  "
+              f"p={r.dCI_diff_p:.3f}{holm_p}")
+        for h in ("contaminated", "clean"):
+            vals = "  ".join(f"d{c} {r[f'd{c}_{h}']:+.3f}" for c in CONDITIONS)
+            print(f"    {h:12} {vals}   dCI {fmt(r[f'dCI_{h}'], r[f'dCI_{h}_lo'], r[f'dCI_{h}_hi'])}")
+        print(f"    manipulation  dO cont - clean {fmt(r.dO_diff, r.dO_diff_lo, r.dO_diff_hi)} p={r.dO_diff_p:.3f}"
+              f"   transfer  dN cont - clean {r.dN_diff:+.3f} p={r.dN_diff_p:.3f}")
+
+
 # ---------------------------------------------------------------- printing
 def fmt(est, lo, hi):
     return f"{est:+.3f} [{lo:+.3f}, {hi:+.3f}]"
@@ -207,12 +323,21 @@ def main():
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--min-groups", type=int, default=5, help="skip strata with fewer groups")
     ap.add_argument("--out", default=None, help="write the summary table to this CSV")
+    ap.add_argument("--split", default=None, help="data/contamination/split.json: add the positive-control "
+                                                  "strata and tests")
     a = ap.parse_args()
 
     paths = sorted({p for f in a.files for p in (glob.glob(f) or [f])})
     df = load_runs(paths)
-    summary = summarise(df, a.metric, a.n_boot, a.seed, a.min_groups)
+    split = None
+    if a.split:
+        from contamination import load_split
+        split = load_split(a.split)
+    summary = summarise(df, a.metric, a.n_boot, a.seed, a.min_groups, split=split)
     print_summary(summary)
+    if split:
+        pc = positive_control(df, a.metric, split, a.n_boot, a.seed)
+        print_positive_control(pc)
 
     pe = passage_effect(df, a.metric)
     if not pe.empty:
@@ -224,6 +349,8 @@ def main():
         summary.to_csv(a.out, index=False)
         if not pe.empty:
             pe.to_csv(os.path.splitext(a.out)[0] + "_passage_effect.csv", index=False)
+        if split and not pc.empty:
+            pc.to_csv(os.path.splitext(a.out)[0] + "_positive_control.csv", index=False)
         print(f"\nSummary written to {a.out}")
 
 

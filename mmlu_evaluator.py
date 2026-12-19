@@ -97,6 +97,7 @@ class MMLUEvaluator:
             device=self.config['model']['device'],
             dtype=dtype,
             use_chat_template=self.config['model'].get('use_chat_template'),
+            adapter_path=self.config['model'].get('adapter_path'),
         )
         print(f"Chat template: {'on' if self.model.is_chatmodel else 'off (raw prompt)'}")
 

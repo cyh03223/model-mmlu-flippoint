@@ -16,14 +16,20 @@ def resolve_device(device):
 
 
 class LLMs:
-    def __init__(self, model_path, model_id, device, dtype=None, use_chat_template=None):
+    def __init__(self, model_path, model_id, device, dtype=None, use_chat_template=None, adapter_path=None):
         """
         use_chat_template: None = use it if the tokenizer has one; False = always send the raw prompt
         (use this for base models, some of which ship a chat template they were never trained on);
         True = always use it.
+        adapter_path: optional LoRA adapter (e.g. from contamination_finetune.py), merged into the weights so
+        scoring and generation run exactly as for the base model.
         """
         device = resolve_device(device)
         self.model = AutoModelForCausalLM.from_pretrained(model_path, dtype=dtype or torch.bfloat16).to(device)
+        if adapter_path:
+            from peft import PeftModel
+            self.model = PeftModel.from_pretrained(self.model, adapter_path).merge_and_unload()
+            print(f"LoRA adapter merged: {adapter_path}")
         self.model.eval()
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         self.model_id = model_id
