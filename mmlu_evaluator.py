@@ -151,6 +151,9 @@ class MMLUEvaluator:
                      require_done=bool(ds.get('require_done', False)))
         self.subject = "flippoint"
         self.dataset_tag = describe(**flags)
+        self.variant = ds.get('variant') or None   # "p2": P and NP replaced by the heavy paraphrases P2 / NP2
+        if self.variant not in (None, "p2"):
+            raise ValueError(f"unknown dataset.variant {self.variant!r}")
 
         kept, skipped = select_groups(load_groups(path), subjects=subjects, **flags)
         if not kept:
@@ -159,6 +162,25 @@ class MMLUEvaluator:
                 f"(subjects={subjects}, {flags}); left out: {skipped}. A group is evaluated only when O, P, N "
                 f"and NP all have a question, four options and an answer (and, with require_done, all four "
                 f"rows have status done). Run `python data/prepare_dataset.py check` to see progress.")
+        if self.variant == "p2":
+            import sys
+            data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+            if data_dir not in sys.path:
+                sys.path.insert(0, data_dir)
+            from p2_check import load_p2
+            p2 = load_p2(ds.get('p2_path') or os.path.join(os.path.dirname(path), "items_p2.jsonl"))
+            missing = [g["O"]["group_id"] for g in kept if not {"P2", "NP2"} <= set(p2.get(g["O"]["group_id"], {}))]
+            if missing:
+                raise ValueError(f"variant p2: {len(missing)} selected groups have no P2/NP2 rows, e.g. {missing[:5]}")
+            drafts = 0
+            for g in kept:
+                rows = p2[g["O"]["group_id"]]
+                for c, new in (("P", rows["P2"]), ("NP", rows["NP2"])):
+                    g[c] = dict(g[c], question=new["question"], choices=list(new["choices"]),
+                                answer=int(new["answer"]), variant="p2")
+                    drafts += new.get("status") != "done"
+            self.dataset_tag += "_p2"
+            print(f"variant p2: P/NP replaced by P2/NP2 for {len(kept)} groups ({drafts} rows not yet status done)")
         if self.max_examples:
             kept = kept[: self.max_examples]  # counts groups, so quartets stay intact
 
@@ -498,6 +520,7 @@ class MMLUEvaluator:
             'method': method,
             'dataset': tag,
             'drop_passage': self.drop_passage,
+            'variant': getattr(self, 'variant', None),
             'accuracy': accuracy,
             'correct': correct,
             'total': total,

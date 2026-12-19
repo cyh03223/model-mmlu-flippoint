@@ -20,6 +20,7 @@ Positive control (after `modal run contamination_finetune.py`; see data/contamin
   modal run modal_run.py --final --models llama3.1-8b --adapters base,D0,D1,D4,D16 --drop-passage-methods ""
   Each adapter runs in its own container; "base" is the model without an adapter. The report then adds the
   contaminated/clean strata and the positive-control tests.
+  Add --variant p2 to replace P/NP by the heavy paraphrases P2/NP2 (data/flippoint/items_p2.jsonl).
 
 By default each model runs MCP, CoT (few-shot reasoning, then the letter is scored) and likelihoods,
 plus MCP with the passages removed.
@@ -124,7 +125,8 @@ def make_smoke_items(src, dst, per_subject=2):
 @app.function(image=image, gpu=GPU, volumes={"/cache": hf_cache, "/results": results_vol, "/adapters": adapters_vol},
               secrets=[hf_secret], timeout=6 * 3600)
 def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_only=False,
-                   max_groups=0, subjects=None, smoke=False, main_only=False, require_done=False, adapter=None):
+                   max_groups=0, subjects=None, smoke=False, main_only=False, require_done=False, adapter=None,
+                   variant=None):
     repo = _repo()
     os.chdir(repo)
     sys.path.insert(0, repo)
@@ -155,6 +157,7 @@ def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_onl
         "dataset.pilot_only": pilot_only,
         "dataset.main_only": main_only,
         "dataset.require_done": require_done,
+        "dataset.variant": variant or None,
         "dataset.subjects": subjects or None,
         "evaluation.max_examples": max_groups or None,
         "output.results_dir": out_dir,
@@ -224,7 +227,8 @@ def _split(s):
 def main(models: str = ",".join(MODELS), methods: str = "mcp,cot,likelihoods",
          drop_passage_methods: str = "mcp", pilot_only: bool = False, max_groups: int = 0,
          subjects: str = "", run_name: str = "", n_boot: int = 5000, smoke: bool = False,
-         main_only: bool = False, done_only: bool = False, final: bool = False, adapters: str = ""):
+         main_only: bool = False, done_only: bool = False, final: bool = False, adapters: str = "",
+         variant: str = ""):
     model_keys, method_list, drop_list, subject_list = (
         _split(models), _split(methods), _split(drop_passage_methods), _split(subjects))
     adapter_list = _split(adapters) or [None]
@@ -265,7 +269,17 @@ def main(models: str = ",".join(MODELS), methods: str = "mcp,cot,likelihoods",
         if max_groups:
             n = min(n, max_groups)
 
+    if variant and variant != "p2":
+        sys.exit("--variant must be p2 (or left out).")
+    if variant and smoke:
+        sys.exit("--variant cannot be combined with --smoke.")
+    if variant:
+        sys.path.insert(0, str(REPO / "data"))
+        from p2_check import load_p2
+        p2 = load_p2(REPO / "data" / "flippoint" / "items_p2.jsonl")
+        print(f"variant p2: P2/NP2 rows for {sum({'P2', 'NP2'} <= set(v) for v in p2.values())} groups")
     run_name = run_name or datetime.now().strftime("%Y%m%d_%H%M%S") + ("_control" if adapters else "") + (
+        f"_{variant}" if variant else "") + (
         "_smoke" if smoke else "_pilot" if pilot_only else "_final" if (main_only and done_only)
         else "_main" if main_only else "_done" if done_only else "")
     print(f"Run {run_name}: {n} groups x 4 conditions, models {model_keys}, methods {method_list}, "
@@ -273,7 +287,7 @@ def main(models: str = ",".join(MODELS), methods: str = "mcp,cot,likelihoods",
 
     calls = {(f"{k}+{a}" if a else k): evaluate_model.spawn(k, method_list, drop_list, run_name, pilot_only,
                                                             max_groups, subject_list, smoke, main_only,
-                                                            done_only, a)
+                                                            done_only, a, variant or None)
              for k in model_keys for a in adapter_list}
     finished = 0
     for key, call in calls.items():

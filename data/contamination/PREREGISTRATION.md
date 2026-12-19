@@ -101,3 +101,64 @@ the margin (log2) of O, P, N and NP, and for CI.
 The null result of the main run is then read against the minimum detectable dose. For example, if D4 is
 detected and D1 is not, the main run rules out contamination at the level of about four exposures per item,
 and says nothing about a single exposure.
+
+---
+
+# Addendum 1: heavy paraphrase P2 (written after the positive-control results)
+
+Written after the run `results/modal/20261218_231120_control_final`, and before any model is evaluated on
+P2/NP2. Because it was written after seeing those results, this analysis is **exploratory with respect to the
+original preregistration**. Its own tests are fixed here.
+
+## What the first positive control showed
+
+- **The injection worked at D16.** The O-item loss in the contaminated half fell from 1.87 to 0.32, while the
+  clean half fell from 1.79 to 1.62. On mcp, dO(contaminated) − dO(clean) was +2.28 (p < 0.001).
+- **The primary test failed at every dose.** On mcp, dCI(contaminated) − dCI(clean) was −0.01 for D1, +0.04
+  for D4 and +0.08 for D16; Holm-adjusted p = 1.00 in all three cases.
+- **Why it failed:** in the contaminated half, dP (+2.51) rose almost as much as dO (+2.60). The minimal
+  paraphrase does not break what the model memorised; this is the second row of the outcome table above.
+- **Specificity held.** D0 was ≈ 0, and the clean-half dCI included 0 at every dose.
+- **Injection at D1 and D4 failed** on mcp (manipulation check not significant), so those doses say nothing
+  about CI.
+
+## Change
+
+Every main group gets P2 and NP2, the heavy paraphrases defined in `data/AUTHORING.md` section 7.
+- The O, N, split and adapters are unchanged; no model is retrained.
+- The evaluation is:
+  ```
+  modal run modal_run.py --final --variant p2 --models llama3.1-8b --adapters base,D0,D1,D4,D16 --drop-passage-methods ""
+  ```
+  This runs mcp, cot and likelihoods with P/NP replaced by P2/NP2. The memory-break check needs the original-P
+  run and the P2 run in one analysis:
+  ```
+  python analyze_flippoint.py "results/modal/20261218_231120_control_final/*.json" "results/modal/<P2 run>/*.json" --split data/contamination/split.json
+  ```
+
+## Tests (fixed now)
+
+Define CI2 = (O − P2) − (N − NP2), and dX = X(adapter) − X(base) per group, as before.
+
+1. **Primary:** dCI2(contaminated) − dCI2(clean) for **mcp at D16**, with α = 0.05, two-sided, cluster
+   bootstrap as before.
+   - It is a single test, because D16 is the only dose whose injection succeeded on mcp.
+2. **Memory-break check:** for D16 mcp in the contaminated half, (dO − dP2) > (dO − dP).
+   - The test uses the per-group difference dP − dP2, with a cluster bootstrap.
+   - If P2 does not break the memory any better than P, the primary test is uninformative and is reported as
+     such.
+3. **Specificity:** for D0 the primary statistic includes 0, and the clean-half dCI2 includes 0 at D16.
+4. **Secondary:**
+   - D1 and D4;
+   - cot and likelihoods;
+   - per subject. US history keeps its passage verbatim in P2, so a weaker effect is expected there;
+   - CI2 of the three base models on the main run. This is the original contamination question asked again
+     with P2, by running `modal run modal_run.py --final --variant p2`.
+
+## Reading the outcome
+
+| Pattern | Interpretation |
+|---|---|
+| Memory break holds and the primary test is significant | CI2 detects contamination at 16 exposures; then re-read the main-run null with CI2 |
+| Memory break holds, but dN − dNP2 rises as much as dO − dP2 | the rewrite itself costs as much on novel items; CI2 cannot separate memory from paraphrase difficulty |
+| Memory break fails (dP2 ≈ dO) | even a full rewrite of stem and options keeps the memory; difference-in-differences over paraphrases cannot detect this kind of contamination |

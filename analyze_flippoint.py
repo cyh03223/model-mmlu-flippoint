@@ -32,6 +32,8 @@ Positive control (--split data/contamination/split.json; see contamination_finet
                        Holm-adjusted over the adapters other than D0 of each model x method),
     the manipulation check   dO per half, and dO(contaminated) - dO(clean),
     transfer   dN(contaminated) - dN(clean): did learning O also lift its matched novel question?
+    memory break (when the files hold both an original-P run and a --variant p2 run of the same adapter)
+               dP(original P) - dP(P2) per group: > 0 means the heavy paraphrase breaks the memory more
 
 Examples
   python analyze_flippoint.py results/*flippoint*.json
@@ -64,14 +66,16 @@ def load_runs(paths):
         if not res or "condition" not in res[0]:
             print(f"skip {path}: not a FlipPoint result file", file=sys.stderr)
             continue
-        run_name = f"{run['model_id']} | {run['method']}" + (" | no passage" if run.get("drop_passage") else "")
+        variant = run.get("variant") or ""
+        run_name = f"{run['model_id']} | {run['method']}" + (" | no passage" if run.get("drop_passage") else "") \
+            + (f" | {variant.upper()}" if variant else "")
         base_model, _, adapter = run["model_id"].partition("+")
         for r in res:
             if "error" in r:
                 continue
             rows.append({
                 "run": run_name, "model": run["model_id"], "method": run["method"],
-                "base_model": base_model, "adapter": adapter or "base",
+                "base_model": base_model, "adapter": adapter or "base", "variant": variant,
                 "drop_passage": bool(run.get("drop_passage")), "file": os.path.basename(path),
                 "group_id": r["group_id"], "condition": r["condition"], "subject": r["subject"],
                 "cluster": r.get("passage_id") or r["group_id"],
@@ -246,18 +250,20 @@ def positive_control(df, metric, split, n_boot, seed):
         t = group_table(rdf, m)
         t["half"] = t.group_id.map(half_of)
         first = rdf.iloc[0]
-        tables[(first.base_model, first.adapter, first.method, first.drop_passage)] = (run, m, t[t.half.notna()])
-    rows = []
-    for (base, adapter, method, drop), (run, m, t) in sorted(tables.items()):
-        ref = tables.get((base, "base", method, drop))
+        tables[(first.base_model, first.adapter, first.method, first.drop_passage, first.variant)] = (
+            run, m, t[t.half.notna()])
+    rows, deltas = [], {}
+    for (base, adapter, method, drop, variant), (run, m, t) in sorted(tables.items()):
+        ref = tables.get((base, "base", method, drop, variant))
         if adapter == "base" or not ref or ref[1] != m:
             continue
         b = ref[2].set_index("group_id")[cols]
         delta = (t.set_index("group_id")[cols] - b).dropna()
         delta = delta.join(t.set_index("group_id")[["subject", "cluster", "half"]]).reset_index()
+        deltas[(base, adapter, method, drop, variant)] = delta
         cont, clean = delta[delta.half == "contaminated"], delta[delta.half == "clean"]
         row = {"run": run, "base_model": base, "adapter": adapter, "method": method, "drop_passage": drop,
-               "metric": m, "groups_contaminated": len(cont), "groups_clean": len(clean)}
+               "variant": variant, "metric": m, "groups_contaminated": len(cont), "groups_clean": len(clean)}
         for h, part in (("contaminated", cont), ("clean", clean)):
             st = cluster_bootstrap(part, cols, n_boot, rng)
             for c in cols:
@@ -265,12 +271,22 @@ def positive_control(df, metric, split, n_boot, seed):
         for c in ("CI", "O", "para_O", "N"):
             est, lo, hi, p = diff_test(cont, clean, c, n_boot, rng)
             row[f"d{c}_diff"], row[f"d{c}_diff_lo"], row[f"d{c}_diff_hi"], row[f"d{c}_diff_p"] = est, lo, hi, p
+        # memory break (Addendum 1): with a P2 run and an original-P run of the same adapter in the files,
+        # x = dP(original P) - dP(P2) per contaminated group; > 0 means P2 breaks the memory more than P does
+        orig = deltas.get((base, adapter, method, drop, ""))
+        if variant and orig is not None:
+            j = orig.set_index("group_id")[["P"]].join(delta.set_index("group_id")[["P", "subject", "cluster", "half"]],
+                                                       lsuffix="_orig", rsuffix="_p2", how="inner").reset_index()
+            j["break"] = j.P_orig - j.P_p2
+            for h in ("contaminated", "clean"):
+                st = cluster_bootstrap(j[j.half == h], ["break"], n_boot, rng)["break"]
+                row[f"break_{h}"], row[f"break_{h}_lo"], row[f"break_{h}_hi"], row[f"break_{h}_p"] = st
         rows.append(row)
     out = pd.DataFrame(rows)
     if not out.empty:
         out["dCI_diff_p_holm"] = np.nan
         tested = out[out.adapter != "D0"]
-        for _, idx in tested.groupby(["base_model", "method", "drop_passage"]).groups.items():
+        for _, idx in tested.groupby(["base_model", "method", "drop_passage", "variant"]).groups.items():
             out.loc[idx, "dCI_diff_p_holm"] = holm(out.loc[idx, "dCI_diff_p"].tolist())
     return out
 
@@ -281,7 +297,7 @@ def print_positive_control(pc):
         return
     print("\n=== Positive control (change from the base model, per group; 95% cluster-bootstrap intervals)")
     print("    primary test: dCI contaminated - dCI clean   (Holm over adapters other than D0, per model x method)")
-    for _, r in pc.sort_values(["base_model", "method", "drop_passage", "adapter"]).iterrows():
+    for _, r in pc.sort_values(["base_model", "variant", "method", "drop_passage", "adapter"]).iterrows():
         holm_p = "" if pd.isna(r.dCI_diff_p_holm) else f"  Holm p={r.dCI_diff_p_holm:.3f}"
         print(f"\n  {r.run}")
         print(f"    primary  dCI cont - clean  {fmt(r.dCI_diff, r.dCI_diff_lo, r.dCI_diff_hi)}  "
@@ -291,6 +307,10 @@ def print_positive_control(pc):
             print(f"    {h:12} {vals}   dCI {fmt(r[f'dCI_{h}'], r[f'dCI_{h}_lo'], r[f'dCI_{h}_hi'])}")
         print(f"    manipulation  dO cont - clean {fmt(r.dO_diff, r.dO_diff_lo, r.dO_diff_hi)} p={r.dO_diff_p:.3f}"
               f"   transfer  dN cont - clean {r.dN_diff:+.3f} p={r.dN_diff_p:.3f}")
+        if "break_contaminated" in r and not pd.isna(r.break_contaminated):
+            print(f"    memory break  dP(original P) - dP(P2): contaminated "
+                  f"{fmt(r.break_contaminated, r.break_contaminated_lo, r.break_contaminated_hi)} "
+                  f"p={r.break_contaminated_p:.3f}   clean {r.break_clean:+.3f}")
 
 
 # ---------------------------------------------------------------- printing

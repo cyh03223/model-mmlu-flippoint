@@ -141,6 +141,17 @@ before and after training) are copied to `results/contamination/`. With `--adapt
 contaminated / clean strata and the primary test: the change from the base model in CI, contaminated half
 minus clean half, per adapter.
 
+**Heavy paraphrase P2** (Addendum 1 of the preregistration). The first positive control showed that the minimal
+P keeps what the model memorised. `data/flippoint/items_p2.jsonl` holds a full rewrite of every main group (P2
+from O, NP2 from N; rules in `data/AUTHORING.md` section 7), checked by `python data/p2_check.py`.
+`--variant p2` evaluates with P/NP replaced by P2/NP2:
+
+```bash
+python data/p2_check.py --show bio-021      # O / P2 and N / NP2 of one group side by side
+modal run modal_run.py --final --variant p2 --models llama3.1-8b --adapters base,D0,D1,D4,D16 --drop-passage-methods ""
+modal run modal_run.py --final --variant p2                       # the three base models (main question again)
+```
+
 ## Installation
 
 1. Clone the repository:
@@ -297,6 +308,7 @@ token_ids, probs = model.generate_next_token_probs(
 ├── utils.py              # Utility functions including sampling
 ├── data/
 │   ├── prepare_dataset.py  # sample / check / replace / upgrade the four-condition data
+│   ├── p2_check.py         # checks for the heavy paraphrases P2 / NP2 (items_p2.jsonl)
 │   ├── flippoint/          # items.jsonl (to fill in), reserve, screening log, manifest
 │   └── contamination/      # split.json and PREREGISTRATION.md for the positive control
 └── results/              # Output directory for results

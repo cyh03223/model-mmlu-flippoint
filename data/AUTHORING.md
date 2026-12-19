@@ -116,3 +116,58 @@ becoming ambiguous, write a note in `author_notes` instead of forcing it.
    `passage_dependence`. Then set `status` to `done`.
 4. Run the main evaluation once on the `done` groups. Analyse that run; don't edit the items afterwards.
    If an item turns out to be wrong, record it and exclude it, but don't rewrite it.
+
+## 7. Heavy paraphrases P2 and NP2 (added after the positive control)
+
+The positive control showed that the minimal edit in P is too small. After 16 exposures, Llama-3.1-8B's margin
+rose by +2.60 on O and by +2.51 on P, so a one-word change did not break the memory. P2 and NP2 are a second,
+much stronger paraphrase of every main group. They keep the content and the answer, and they change the
+surface form as much as possible. The original P and NP stay as they are; P2 and NP2 are stored separately in
+`data/flippoint/items_p2.jsonl`.
+
+| Condition | What it is |
+|---|---|
+| P2 | O rewritten: new stem, every option reworded, options reordered; same content and same correct answer |
+| NP2 | N rewritten in the same way (same rules, same option reordering) |
+
+CI2 = (O − P2) − (N − NP2) is computed exactly like CI.
+
+**What must stay the same**
+- What the question tests and what makes the correct answer correct. A reader who can answer O must be able
+  to answer P2, and the correct answer must still be the only defensible one.
+- Every quantity, name, date, formula and technical term that the answer depends on. In chemistry, every number
+  and unit is kept exactly. Only the words around the numbers are rewritten.
+- Negation (EXCEPT, NOT, LEAST) and the number of options.
+- Each distractor stays the same distractor: the same mistake, said in different words.
+- US history: the passage and its attribution line are copied unchanged. A historical source cannot be
+  paraphrased without changing it. The introduction line ("This question refers to the following
+  information.") and the stem are rewritten.
+
+**What must change**
+- **The stem is written from scratch.** Use a different sentence structure, for example a statement turned into a
+  question, or the condition moved to the front. Use different wording for every content word that has a
+  natural equivalent. Technical terms that have no plain equivalent (Calvin cycle, ATP, Le Chatelier) may stay.
+- **Every option is reworded.** An option that is a single term, name, formula or number, or is at most three
+  words long, may stay as it is when it has no exact equivalent.
+- **Options are reordered** by a fixed permutation per group, seeded by the group id, so the correct answer
+  moves to a different letter. P2 and NP2 of a group use the same permutation, so their correct answers stay at
+  the same letter. This is applied in code: authors write the options in O's (or N's) order.
+
+**Checks** (`python data/p2_check.py`). Numbers, chemical formulas and options that are allowed to stay
+verbatim are left out of the overlap measures, because they must be kept.
+- Surface overlap with the source (O for P2, N for NP2), passage excluded. This is the share of word trigrams
+  in the stem and options that also occur in the source:
+  - error above 0.40;
+  - warning above 0.30.
+  For comparison, the minimal P usually scores above 0.85.
+- No word 8-gram is shared with the source outside the passage.
+- Length of stem plus options, passage excluded: 0.7–1.5 times the source.
+- Every option is different, and no P2 option is an O option verbatim unless that O option is at most three
+  words long, a number, or a proper name (such as a court case).
+- The correct answer moves to a new letter.
+
+**Process**
+- P2/NP2 are written without looking at any per-item model result. The only results seen before writing them
+  are the aggregate positive-control numbers above.
+- New rows get `status: "draft"`. A human checks that the answer is preserved and sets `status` to `done`.
+- If an LLM drafted the rows, say so in `author_notes`.
