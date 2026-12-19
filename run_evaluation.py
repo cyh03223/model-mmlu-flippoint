@@ -29,6 +29,11 @@ def main():
     parser.add_argument("--flippoint-path", default=None, help="Path to the FlipPoint items.jsonl")
     parser.add_argument("--subjects", nargs="+", default=None, help="FlipPoint subjects to include")
     parser.add_argument("--pilot-only", action="store_true", default=None, help="FlipPoint pilot groups only")
+    parser.add_argument("--main-only", action="store_true", default=None, help="FlipPoint main (non-pilot) groups only")
+    parser.add_argument("--done-only", action="store_true", default=None,
+                        help="FlipPoint groups whose four rows all have status done")
+    parser.add_argument("--final", action="store_true",
+                        help="Main results: --main-only plus --done-only")
     parser.add_argument("--drop-passage", action="store_true", default=None,
                         help="Remove the passage from passage-based questions (stem only)")
     parser.add_argument("--model-path", default=None, help="Local path or Hugging Face ID of the model")
@@ -45,6 +50,8 @@ def main():
         "dataset.flippoint_path": args.flippoint_path,
         "dataset.subjects": args.subjects,
         "dataset.pilot_only": args.pilot_only,
+        "dataset.main_only": True if args.final else args.main_only,
+        "dataset.require_done": True if args.final else args.done_only,
         "dataset.drop_passage": args.drop_passage,
         "model.path": args.model_path,
         "model.model_id": args.model_id,

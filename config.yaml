@@ -18,6 +18,8 @@ dataset:
   subjects: null  # null = all; e.g. ["high_school_biology"]
   conditions: ["O", "P", "N", "NP"]
   pilot_only: false
+  main_only: false   # true = main (non-pilot) groups only
+  require_done: false   # true = only groups whose four rows have status done (main results: both true)
   drop_passage: false  # true = remove the passage from passage-based questions (stem only)
 
 # Evaluation Configuration

@@ -10,7 +10,9 @@ One-time setup
 Runs (only groups whose four conditions are all filled in are evaluated)
   modal run modal_run.py --smoke                            # pipeline test, no variants needed (numbers meaningless)
   modal run modal_run.py --max-groups 2 --methods mcp       # first 2 real groups, MCP only
-  modal run modal_run.py --pilot-only                       # pilot groups
+  modal run modal_run.py --pilot-only                       # pilot groups (development set)
+  modal run modal_run.py --final                            # MAIN RESULTS: main groups marked done only
+  modal run modal_run.py --main-only                        # main groups, reviewed or not (testing)
   modal run modal_run.py                                    # everything that is complete
   modal run modal_run.py --models llama3.1-8b --methods mcp,likelihoods
 
@@ -111,7 +113,7 @@ def make_smoke_items(src, dst, per_subject=2):
 @app.function(image=image, gpu=GPU, volumes={"/cache": hf_cache, "/results": results_vol},
               secrets=[hf_secret], timeout=6 * 3600)
 def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_only=False,
-                   max_groups=0, subjects=None, smoke=False):
+                   max_groups=0, subjects=None, smoke=False, main_only=False, require_done=False):
     repo = _repo()
     os.chdir(repo)
     sys.path.insert(0, repo)
@@ -133,6 +135,8 @@ def evaluate_model(model_key, methods, drop_passage_methods, run_name, pilot_onl
         "model.use_chat_template": False,
         "dataset.source": "flippoint",
         "dataset.pilot_only": pilot_only,
+        "dataset.main_only": main_only,
+        "dataset.require_done": require_done,
         "dataset.subjects": subjects or None,
         "evaluation.max_examples": max_groups or None,
         "output.results_dir": out_dir,
@@ -185,27 +189,12 @@ def analyze_and_collect(run_name, n_boot=5000):
 
 
 # ---------------------------------------------------------------- local entrypoint
-def count_complete_groups(pilot_only, subjects):
-    groups = {}
-    with open(REPO / "data" / "flippoint" / "items.jsonl", encoding="utf-8") as f:
-        for line in f:
-            if line.strip():
-                r = json.loads(line)
-                groups.setdefault(r["group_id"], {})[r["condition"]] = r
-
-    def filled(r):
-        return (r.get("question", "").strip() and len(r.get("choices", [])) == 4
-                and all(str(c).strip() for c in r["choices"]) and r.get("answer") in (0, 1, 2, 3))
-
-    n = 0
-    for g in groups.values():
-        o = g.get("O", {})
-        if (pilot_only and not o.get("pilot")) or (subjects and o.get("subject") not in subjects):
-            continue
-        if o.get("exclude_reason", "").strip():
-            continue
-        n += all(c in g and filled(g[c]) for c in CONDITIONS)
-    return n
+def count_groups(pilot_only, main_only, require_done, subjects):
+    sys.path.insert(0, str(REPO))
+    from flippoint_select import load_groups, select_groups
+    kept, skipped = select_groups(load_groups(REPO / "data" / "flippoint" / "items.jsonl"), subjects=subjects,
+                                  pilot_only=pilot_only, main_only=main_only, require_done=require_done)
+    return len(kept), skipped
 
 
 def _split(s):
@@ -215,34 +204,46 @@ def _split(s):
 @app.local_entrypoint()
 def main(models: str = ",".join(MODELS), methods: str = "mcp,cot,likelihoods",
          drop_passage_methods: str = "mcp", pilot_only: bool = False, max_groups: int = 0,
-         subjects: str = "", run_name: str = "", n_boot: int = 5000, smoke: bool = False):
+         subjects: str = "", run_name: str = "", n_boot: int = 5000, smoke: bool = False,
+         main_only: bool = False, done_only: bool = False, final: bool = False):
     model_keys, method_list, drop_list, subject_list = (
         _split(models), _split(methods), _split(drop_passage_methods), _split(subjects))
     unknown = [m for m in model_keys if m not in MODELS]
     if unknown:
         sys.exit(f"Unknown model key(s) {unknown}; choose from {list(MODELS)}")
 
+    if final:
+        main_only = done_only = True
+    if pilot_only and main_only:
+        sys.exit("--pilot-only cannot be combined with --main-only or --final.")
     if smoke:
         n = "6 placeholder"
-        pilot_only, subject_list = False, []
+        pilot_only = main_only = done_only = False
+        subject_list = []
         print("SMOKE TEST: placeholder variants built from real MMLU questions. "
               "The numbers test the pipeline only and mean nothing.")
     else:
-        n = count_complete_groups(pilot_only, subject_list)
+        n, skipped = count_groups(pilot_only, main_only, done_only, subject_list)
+        print(f"Groups selected: {n} (left out: {skipped['incomplete']} incomplete, "
+              f"{skipped['not_done']} not done, {skipped['excluded']} excluded)")
         if n == 0:
-            sys.exit("No complete groups to evaluate (O, P, N and NP must all be filled in). "
-                     "Run `python data/prepare_dataset.py check` to see progress, or test the pipeline "
-                     "with `modal run modal_run.py --smoke`. No GPU was started.")
+            sys.exit("No groups to evaluate for these filters (O, P, N and NP must all be filled in; with "
+                     "--final or --done-only all four rows must also have status done). Run "
+                     "`python data/prepare_dataset.py check` to see progress, or test the pipeline with "
+                     "`modal run modal_run.py --smoke`. No GPU was started.")
+        if done_only and skipped["not_done"]:
+            print(f"NOTE: {skipped['not_done']} groups are complete but not yet marked done; they are left out.")
         if max_groups:
             n = min(n, max_groups)
 
     run_name = run_name or datetime.now().strftime("%Y%m%d_%H%M%S") + (
-        "_smoke" if smoke else "_pilot" if pilot_only else "")
+        "_smoke" if smoke else "_pilot" if pilot_only else "_final" if (main_only and done_only)
+        else "_main" if main_only else "_done" if done_only else "")
     print(f"Run {run_name}: {n} groups x 4 conditions, models {model_keys}, methods {method_list}, "
           f"no-passage methods {drop_list}, GPU {GPU}")
 
     calls = {k: evaluate_model.spawn(k, method_list, drop_list, run_name, pilot_only, max_groups,
-                                     subject_list, smoke) for k in model_keys}
+                                     subject_list, smoke, main_only, done_only) for k in model_keys}
     finished = 0
     for key, call in calls.items():
         try:

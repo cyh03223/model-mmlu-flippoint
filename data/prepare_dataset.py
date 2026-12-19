@@ -154,6 +154,7 @@ def append_log(path, rows):
 
 
 DEPENDENCE_VALUES = ("dependent", "independent")
+DIFFICULTY_VALUES = (1, 2, 3)  # 1 easy, 2 medium, 3 hard (data/AUTHORING.md section 4)
 STEM_REFERS = re.compile(
     r"\b(above|passage|excerpt|quot(e|ed|ation)|letter|speech|address|poem|song|author|writer|speaker"
     r"|document|source|according to|described|mentioned|referred to|expressed|sentiments?|point of view"
@@ -215,7 +216,7 @@ def make_group(group_id, subject, idx, ex, flags, pilot):
         "pilot": pilot,
         "has_passage": flags["has_passage"],
         "passage_id": flags.get("passage_id"),  # O's source passage; groups sharing it can share one new N passage
-        "difficulty": None,     # your 1-5 rating, filled per row
+        "difficulty": None,     # human rating 1-3 on O and N (data/AUTHORING.md section 4)
         "author_notes": "",
         "exclude_reason": "",    # set on the O row to drop this group (then run `replace`)
     }
@@ -463,6 +464,10 @@ def cmd_check(a):
                 if v is not None and v not in DEPENDENCE_VALUES:
                     errors.append(f"{gid}/{c}: passage_dependence={v!r}, expected one of {DEPENDENCE_VALUES} or null")
             dependence[subj][g["O"].get("passage_dependence") or "unlabelled"] += 1
+        for c in ("O", "N"):
+            v = g[c].get("difficulty")
+            if v is not None and v not in DIFFICULTY_VALUES:
+                errors.append(f"{gid}/{c}: difficulty={v!r}, expected one of {DIFFICULTY_VALUES} or null")
         complete = True
         for c in CONDITIONS:
             r = g[c]

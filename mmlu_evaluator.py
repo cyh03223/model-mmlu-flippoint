@@ -141,46 +141,23 @@ class MMLUEvaluator:
         ]
 
     def _load_flippoint(self, ds):
-        """Read data/flippoint/items.jsonl; keep only groups whose four conditions are all filled in."""
+        """Read data/flippoint/items.jsonl and keep the groups chosen by flippoint_select.select_groups."""
+        from flippoint_select import load_groups, select_groups, describe
         path = ds.get('flippoint_path', 'data/flippoint/items.jsonl')
         subjects = ds.get('subjects')            # None = all
         conditions = ds.get('conditions') or CONDITIONS
-        pilot_only = bool(ds.get('pilot_only', False))
+        flags = dict(pilot_only=bool(ds.get('pilot_only', False)), main_only=bool(ds.get('main_only', False)),
+                     require_done=bool(ds.get('require_done', False)))
         self.subject = "flippoint"
-        self.dataset_tag = "flippoint" + ("_pilot" if pilot_only else "")
+        self.dataset_tag = describe(**flags)
 
-        with open(path, encoding="utf-8") as f:
-            rows = [json.loads(line) for line in f if line.strip()]
-
-        groups = defaultdict(dict)
-        for r in rows:
-            groups[r['group_id']][r['condition']] = r
-
-        def filled(r):
-            return (r.get('question', '').strip() and len(r.get('choices', [])) == 4
-                    and all(str(c).strip() for c in r['choices']) and r.get('answer') in (0, 1, 2, 3))
-
-        kept, skipped = [], 0
-        for gid in sorted(groups):
-            g = groups[gid]
-            o = g.get('O', {})
-            if subjects and o.get('subject') not in subjects:
-                continue
-            if pilot_only and not o.get('pilot'):
-                continue
-            if o.get('exclude_reason', '').strip():
-                continue
-            if not all(c in g and filled(g[c]) for c in CONDITIONS):
-                skipped += 1
-                continue
-            kept.append(g)
-
+        kept, skipped = select_groups(load_groups(path), subjects=subjects, **flags)
         if not kept:
             raise ValueError(
-                f"No complete FlipPoint groups in {path} for the current filters "
-                f"(subjects={subjects}, pilot_only={pilot_only}). A group is evaluated only when O, P, N "
-                f"and NP all have a question, four options and an answer. "
-                f"Run `python data/prepare_dataset.py check` to see progress.")
+                f"No FlipPoint groups to evaluate in {path} for the current filters "
+                f"(subjects={subjects}, {flags}); left out: {skipped}. A group is evaluated only when O, P, N "
+                f"and NP all have a question, four options and an answer (and, with require_done, all four "
+                f"rows have status done). Run `python data/prepare_dataset.py check` to see progress.")
         if self.max_examples:
             kept = kept[: self.max_examples]  # counts groups, so quartets stay intact
 
@@ -195,8 +172,9 @@ class MMLUEvaluator:
                 if ex['passage_dependence'] is None and c in ("P", "NP"):
                     ex['passage_dependence'] = g["O" if c == "P" else "N"].get('passage_dependence')
                 self.dataset.append(ex)
-        print(f"FlipPoint: {len(kept)} complete groups x {len(conditions)} conditions "
-              f"({skipped} incomplete groups skipped) from {path}")
+        print(f"FlipPoint [{self.dataset_tag}]: {len(kept)} groups x {len(conditions)} conditions from {path} "
+              f"(left out: {skipped['incomplete']} incomplete, {skipped['not_done']} not done, "
+              f"{skipped['excluded']} excluded)")
 
     # ------------------------------------------------------------ prompts
     def format_question(self, example):

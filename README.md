@@ -39,7 +39,9 @@ Each **group** holds one MMLU test question and three variants:
 
 Subjects: high school biology, chemistry and US history, 80 groups each (the first 20 per subject are the pilot).
 
-Write P, N and NP by the rules in [`data/AUTHORING.md`](data/AUTHORING.md). The pilot groups are a development
+Write P, N and NP by the rules in [`data/AUTHORING.md`](data/AUTHORING.md). To review drafts and label `difficulty` (1–3) and
+`passage_dependence`, open `tools/review.html` in a browser, load `data/flippoint/items.jsonl`, and save the exported
+file back over it. The pilot groups are a development
 set (they were revised after seeing model scores); main results come from the other 180 groups only.
 
 **1. Data** (`data/`). `data/flippoint/` is already generated (seed 2026); regenerate or maintain it with:
@@ -65,6 +67,7 @@ Seven US history items whose stem does not match their passage are known MMLU er
 python run_evaluation.py --dataset flippoint --method mcp \
     --model-path meta-llama/Meta-Llama-3-8B --model-id Meta-Llama-3-8B
 python run_evaluation.py --dataset flippoint --method mcp --pilot-only        # pilot groups only
+python run_evaluation.py --dataset flippoint --method mcp --final             # main groups marked done only
 python run_evaluation.py --dataset flippoint --method mcp --drop-passage      # passage removed, stem only
 ```
 
@@ -105,9 +108,15 @@ models, bf16, no chat template, one L40S each, run in parallel.
 pip install modal && modal setup
 modal secret create huggingface HF_TOKEN=hf_xxx   # account must have accepted the Llama 3.1 license
 modal run modal_run.py --max-groups 2 --methods mcp   # smoke test
-modal run modal_run.py --pilot-only                   # pilot groups
+modal run modal_run.py --pilot-only                   # pilot groups (development set)
+modal run modal_run.py --final                        # MAIN RESULTS: main groups whose four rows are status done
+modal run modal_run.py --main-only                    # main groups, reviewed or not (testing only)
 modal run modal_run.py                                # all complete groups
 ```
+
+The main results come from one `--final` run, after review. Group selection lives in `flippoint_select.py`,
+so the local count printed before the run and the groups evaluated on the GPU always agree; groups that are
+complete but not yet `done` are listed as left out.
 
 Default methods: MCP, CoT and likelihoods, plus MCP with passages removed. Weights are cached in the
 Modal volume `flippoint-hf-cache`; results go to the volume `flippoint-results` and are downloaded,

@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlipPoint 审阅标注</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111416);--ink:light-dark(#141414,#e9ecef);--mut:light-dark(#5d6670,#9aa4ad);--line:light-dark(#dde2e6,#2b3237);--panel:light-dark(#f3f6f8,#1a1f23);--acc:light-dark(#1f6f8b,#6cc3e0);--ok:light-dark(#1d7a46,#5fd197);--warn:light-dark(#b4441c,#ff9466);--hl:light-dark(#fff1a8,#5a4d00)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+button,select,input,textarea{font:inherit;color:inherit}
+button{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:6px 12px;cursor:pointer;min-height:36px}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button.on{background:var(--acc);border-color:var(--acc);color:light-dark(#fff,#0b1418)}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+header h1{font-size:18px;margin:0 12px 0 0}
+.grow{flex:1}
+.mut{color:var(--mut);font-size:13px}
+main{display:grid;grid-template-columns:280px minmax(0,1fr);min-height:calc(100vh - 58px)}
+@media(max-width:860px){main{grid-template-columns:1fr}#side{max-height:240px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>FlipPoint 审阅标注</h1>
+  <label><input type="file" id="file" accept=".jsonl,.json,.txt"> </label>
+  <span id="prog" class="mut">先打开 data/flippoint/items.jsonl（也可以把文件拖进页面）</span>
+  <span class="grow"></span>
+  <button id="help">标注说明 / 快捷键</button>
+  <button id="export" disabled>导出 items.jsonl</button>
+</header>
+
+<style>
+#side{border-right:1px solid var(--line);overflow:auto;max-height:calc(100vh - 58px);position:sticky;top:58px}
+#filters{display:grid;gap:6px;padding:10px;border-bottom:1px solid var(--line)}
+#filters select{width:100%;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+#list{list-style:none;margin:0;padding:0}
+#list li{display:flex;gap:8px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14px}
+#list li.cur{background:var(--panel);box-shadow:inset 3px 0 var(--acc)}
+.dot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--line)}
+.dot.part{background:var(--warn)}.dot.done{background:var(--ok)}
+</style>
+<main>
+<aside id="side">
+  <div id="filters">
+    <select id="fSubj"><option value="">全部科目</option><option value="high_school_biology">生物</option><option value="high_school_chemistry">化学</option><option value="high_school_us_history">美国史</option></select>
+    <select id="fSet"><option value="main">正式组（180）</option><option value="pilot">试点组（60）</option><option value="">全部</option></select>
+    <select id="fState"><option value="">全部状态</option><option value="todo">未完成</option><option value="done">已完成（done）</option></select>
+  </div>
+  <ul id="list"></ul>
+</aside>
+
+<style>
+#view{padding:16px 20px 60px;max-width:1240px}
+#empty{padding:40px 20px;color:var(--mut)}
+.top{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;margin-bottom:12px}
+.top h2{margin:0;font-size:22px}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media(max-width:1000px){.pair{grid-template-columns:1fr}}
+.card{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--bg)}
+.card h3{margin:0 0 6px;font-size:15px}
+.q{white-space:pre-wrap;margin:0 0 8px;font-size:14.5px}
+.q .stem{font-weight:600}
+ol.ch{margin:0;padding-left:0;list-style:none}
+ol.ch li{padding:3px 6px;border-radius:4px}
+ol.ch li.right{background:light-dark(#e3f4ea,#173826);font-weight:600}
+.edit{margin-top:8px;font-size:13.5px;padding:8px 10px;background:var(--panel);border-radius:6px}
+mark{background:var(--hl);color:inherit;padding:0 1px}
+del{color:var(--warn)}
+.labels{margin-top:14px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media(max-width:1000px){.labels{grid-template-columns:1fr}}
+.lab{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:var(--panel)}
+.lab h4{margin:0 0 8px;font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.row .k{width:92px;color:var(--mut);font-size:13px}
+.sug{font-size:12.5px;color:var(--mut)}
+.finish{margin-top:14px;border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.finish textarea{width:100%;min-height:60px;border:1px solid var(--line);border-radius:6px;padding:8px;background:var(--bg)}
+.miss{color:var(--warn);font-size:13px}
+.status{font-size:13px;padding:2px 8px;border-radius:10px;border:1px solid var(--line)}
+.status.done{color:var(--ok);border-color:var(--ok)}
+</style>
+<section id="view"><div id="empty">打开 items.jsonl 后，左侧列出各组；点一组开始审阅。所有标注会自动暂存在本浏览器里，审完点右上角「导出 items.jsonl」，用导出的文件替换仓库里的 data/flippoint/items.jsonl。</div></section>
+</main>
+
+<style>
+#dlg{border:1px solid var(--line);border-radius:10px;max-width:720px;padding:18px 22px;background:var(--bg);color:var(--ink)}
+#dlg h3{margin-top:0}
+#dlg table{border-collapse:collapse;width:100%;font-size:14px}
+#dlg td{border-top:1px solid var(--line);padding:6px 8px;vertical-align:top}
+kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font-size:12.5px;background:var(--panel)}
+</style>
+<dialog id="dlg">
+  <h3>标注说明</h3>
+  <p><b>difficulty（难度，1–3）</b>：O 和 N 各标一次，以一名认真准备过的美国高中生（AP 水平）为参照。同一组的 O 和 N 应当一样难。</p>
+  <table>
+    <tr><td><b>1 易</b></td><td>一步回忆或常识即可；干扰项一眼能排除。</td></tr>
+    <tr><td><b>2 中</b></td><td>要理解并运用概念，或两步推理/计算；至少有一个有迷惑性的干扰项。</td></tr>
+    <tr><td><b>3 难</b></td><td>多步推理或计算，或需要较冷门的知识；几个干扰项都说得通。</td></tr>
+  </table>
+  <p><b>passage_dependence（是否依赖史料，仅美国史）</b>：O 和 N 各标一次。</p>
+  <table>
+    <tr><td><b>dependent</b></td><td>去掉史料就答不出来（答案要从史料里读出或推断）。</td></tr>
+    <tr><td><b>independent</b></td><td>只看题干和选项就能答；史料只交代时代背景。</td></tr>
+  </table>
+  <p class="mut">O 行上的「自动建议」是程序的初判，仅供参考。N 的标签一般应与 O 相同；不同说明这组没配好。</p>
+  <p><b>标记完成</b>：确认 N 的答案唯一、P/NP 的改写没改变题意后，勾选「已核对」并点「标记完成」，这一组四行的 status 会改成 done。</p>
+  <h3>快捷键</h3>
+  <table>
+    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>O 难度</td><td><kbd>Shift</kbd>+<kbd>1/2/3</kbd> 或 <kbd>7</kbd> <kbd>8</kbd> <kbd>9</kbd></td><td>N 难度</td></tr>
+    <tr><td><kbd>d</kbd> / <kbd>i</kbd></td><td>O：dependent / independent</td><td><kbd>Shift</kbd>+<kbd>D</kbd> / <kbd>Shift</kbd>+<kbd>I</kbd></td><td>N：dependent / independent</td></tr>
+    <tr><td><kbd>c</kbd></td><td>勾选「已核对」</td><td><kbd>Enter</kbd></td><td>标记完成并跳到下一组</td></tr>
+    <tr><td><kbd>j</kbd> / <kbd>→</kbd></td><td>下一组</td><td><kbd>k</kbd> / <kbd>←</kbd></td><td>上一组</td></tr>
+  </table>
+  <p style="text-align:right"><button id="dlgClose">关闭</button></p>
+</dialog>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const L = "ABCD", CONDS = ["O", "P", "N", "NP"], KEY = "flippoint-review-v1";
+let rows = [], groups = new Map(), order = [], shown = [], cur = null, fileName = "items.jsonl";
+
+// ---------- local autosave (one browser only) ----------
+const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } })();
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {} };
+
+// ---------- loading ----------
+function load(text, name) {
+  fileName = name || "items.jsonl";
+  rows = text.split(/\r?\n/).filter(l => l.trim()).map(l => JSON.parse(l));
+  groups = new Map();
+  for (const r of rows) { if (!groups.has(r.group_id)) groups.set(r.group_id, {}); groups.get(r.group_id)[r.condition] = r; }
+  order = [...groups.keys()].sort((a, b) => a.localeCompare(b, "en", {numeric: true}));
+  // re-apply labels saved in this browser for these exact rows
+  let restored = 0;
+  for (const [gid, s] of Object.entries(saved)) {
+    const g = groups.get(gid); if (!g || !g.O) continue;
+    if (s.qO !== g.O.question.slice(0, 80) || (g.N && s.qN !== g.N.question.slice(0, 80))) continue; // item changed: skip
+    apply(g, s); restored++;
+  }
+  $("#export").disabled = false;
+  renderList();
+  const first = shown.find(gid => !isDone(gid)) || shown[0];
+  if (first) select(first);
+  $("#prog").textContent = `${fileName}：${order.length} 组` + (restored ? `，已从本浏览器恢复 ${restored} 组的标注` : "");
+  updateProg();
+}
+function apply(g, s) {
+  for (const c of ["O", "N"]) {
+    if (!g[c]) continue;
+    if ("d" + c in s) g[c].difficulty = s["d" + c];
+    if (g.O.has_passage && "p" + c in s) g[c].passage_dependence = s["p" + c];
+  }
+  if ("note" in s) for (const c of CONDS) if (g[c]) g[c].review_note = s.note || undefined;
+  if ("checked" in s) g._checked = s.checked;
+  if ("done" in s) for (const c of CONDS) if (g[c]) g[c].status = s.done ? "done" : (c === "O" ? "done" : "draft");
+}
+function remember(gid) {
+  const g = groups.get(gid), s = {qO: g.O.question.slice(0, 80), qN: g.N ? g.N.question.slice(0, 80) : ""};
+  for (const c of ["O", "N"]) { s["d" + c] = g[c]?.difficulty ?? null; if (g.O.has_passage) s["p" + c] = g[c]?.passage_dependence ?? null; }
+  s.note = g.O.review_note || ""; s.checked = !!g._checked; s.done = isDone(gid);
+  saved[gid] = s; persist();
+}
+
+// ---------- state helpers ----------
+const isDone = gid => { const g = groups.get(gid); return ["P", "N", "NP"].every(c => g[c]?.status === "done"); };
+function missing(g) {
+  const m = [];
+  if (!g.O.difficulty) m.push("O 难度"); if (!g.N?.difficulty) m.push("N 难度");
+  if (g.O.has_passage) { if (!g.O.passage_dependence) m.push("O 史料依赖"); if (!g.N?.passage_dependence) m.push("N 史料依赖"); }
+  if (!g._checked) m.push("勾选「已核对」");
+  return m;
+}
+const started = g => g.O.difficulty || g.N?.difficulty || g.O.passage_dependence || g._checked;
+
+// ---------- list ----------
+function renderList() {
+  const subj = $("#fSubj").value, set = $("#fSet").value, st = $("#fState").value;
+  shown = order.filter(gid => {
+    const o = groups.get(gid).O; if (!o) return false;
+    if (subj && o.subject !== subj) return false;
+    if (set === "main" && o.pilot) return false; if (set === "pilot" && !o.pilot) return false;
+    if (st === "done" && !isDone(gid)) return false; if (st === "todo" && isDone(gid)) return false;
+    return true;
+  });
+  $("#list").innerHTML = shown.map(gid => {
+    const g = groups.get(gid), cls = isDone(gid) ? "done" : started(g) ? "part" : "";
+    return `<li data-g="${esc(gid)}" class="${gid === cur ? "cur" : ""}"><span class="dot ${cls}"></span>${esc(gid)}<span class="grow"></span><span class="mut">${g.O.difficulty || "·"}/${g.N?.difficulty || "·"}</span></li>`;
+  }).join("");
+}
+function updateProg() {
+  const main = order.filter(gid => !groups.get(gid).O?.pilot);
+  const d = main.filter(isDone).length, all = order.filter(isDone).length;
+  $("#prog").textContent = `${fileName}：正式组已完成 ${d}/${main.length}，全部已完成 ${all}/${order.length}`;
+}
+
+// ---------- word diff for P/NP edits ----------
+function diff(a, b) {
+  const A = a.split(/(\s+)/), B = b.split(/(\s+)/), n = A.length, m = B.length;
+  const T = Array.from({length: n + 1}, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) T[i][j] = A[i] === B[j] ? T[i + 1][j + 1] + 1 : Math.max(T[i + 1][j], T[i][j + 1]);
+  let i = 0, j = 0, out = "";
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { out += esc(A[i]); i++; j++; }
+    else if (T[i + 1][j] >= T[i][j + 1]) { out += `<del>${esc(A[i])}</del>`; i++; }
+    else { out += `<mark>${esc(B[j])}</mark>`; j++; }
+  }
+  while (i < n) out += `<del>${esc(A[i++])}</del>`;
+  while (j < m) out += `<mark>${esc(B[j++])}</mark>`;
+  return out;
+}
+const stemOf = q => { const k = q.lastIndexOf("\n"); return k < 0 ? q : q.slice(k + 1); };
+
+// ---------- one group ----------
+function qcard(r, title) {
+  const q = r.question || "", k = q.lastIndexOf("\n");
+  const body = k < 0 ? `<span class="stem">${esc(q)}</span>` : `${esc(q.slice(0, k + 1))}<span class="stem">${esc(q.slice(k + 1))}</span>`;
+  const ch = (r.choices || []).map((c, i) => `<li class="${i === r.answer ? "right" : ""}">${L[i]}. ${esc(c)}${i === r.answer ? " ★" : ""}</li>`).join("");
+  return `<div class="card"><h3>${title}</h3><p class="q">${body}</p><ol class="ch">${ch}</ol></div>`;
+}
+function btns(field, cond, vals, labels) {
+  const g = groups.get(cur), v = g[cond]?.[field];
+  return vals.map((x, i) => `<button data-f="${field}" data-c="${cond}" data-v="${x}" class="${v === x ? "on" : ""}">${labels[i]}</button>`).join("");
+}
+function render() {
+  const g = groups.get(cur); if (!g) return;
+  const O = g.O, P = g.P, N = g.N, NP = g.NP, hist = O.has_passage, done = isDone(cur);
+  const sug = O.passage_dependence_suggested ? `<span class="sug">自动建议：${esc(O.passage_dependence_suggested)}</span>` : "";
+  const notes = N?.author_notes ? `<p class="mut">${esc(N.author_notes)}</p>` : "";
+  const miss = missing(g);
+  $("#view").innerHTML = `
+  <div class="top"><h2>${esc(cur)}</h2><span class="mut">${esc(O.subject)} · MMLU #${esc(O.mmlu_index)} · ${O.pilot ? "试点组" : "正式组"}</span>
+    <span class="status ${done ? "done" : ""}">${done ? "done" : esc(N?.status || "")}</span></div>
+  <div class="pair">
+    <div>${qcard(O, "O · 原题")}<div class="edit"><b>P</b> 题干改写：${diff(stemOf(O.question), stemOf(P?.question || ""))}</div></div>
+    <div>${N ? qcard(N, "N · 新题") : "<div class=card>没有 N</div>"}<div class="edit"><b>NP</b> 题干改写：${N ? diff(stemOf(N.question), stemOf(NP?.question || "")) : ""}</div></div>
+  </div>
+  ${notes}
+  <div class="labels">
+    <div class="lab"><h4>O 的标签</h4>
+      <div class="row"><span class="k">difficulty</span>${btns("difficulty", "O", [1, 2, 3], ["1 易", "2 中", "3 难"])}</div>
+      ${hist ? `<div class="row"><span class="k">史料依赖</span>${btns("passage_dependence", "O", ["dependent", "independent"], ["dependent", "independent"])} ${sug}</div>` : ""}
+    </div>
+    <div class="lab"><h4>N 的标签</h4>
+      <div class="row"><span class="k">difficulty</span>${btns("difficulty", "N", [1, 2, 3], ["1 易", "2 中", "3 难"])}</div>
+      ${hist ? `<div class="row"><span class="k">史料依赖</span>${btns("passage_dependence", "N", ["dependent", "independent"], ["dependent", "independent"])}</div>` : ""}
+      ${O.difficulty && N?.difficulty && O.difficulty !== N.difficulty ? `<p class="miss">O 和 N 难度不同：这组需要改 N，或在备注里说明。</p>` : ""}
+      ${hist && O.passage_dependence && N?.passage_dependence && O.passage_dependence !== N.passage_dependence ? `<p class="miss">O 和 N 的史料依赖不同。</p>` : ""}
+    </div>
+  </div>
+  <div class="finish">
+    <label class="row"><input type="checkbox" id="chk" ${g._checked ? "checked" : ""}> 已核对：N 的答案唯一，P/NP 改写没有改变题意</label>
+    <textarea id="note" placeholder="审阅备注（可选，会写进四行的 review_note 字段）">${esc(O.review_note || "")}</textarea>
+    <div class="row">
+      <button id="done" class="${done ? "" : "on"}">${done ? "退回草稿" : "标记完成并下一组 (Enter)"}</button>
+      <button id="prev">上一组</button><button id="next">下一组</button>
+      ${!done && miss.length ? `<span class="miss">还差：${miss.join("、")}</span>` : ""}
+    </div>
+  </div>`;
+}
+function select(gid) { cur = gid; render(); renderList(); document.querySelector("#list li.cur")?.scrollIntoView({block: "nearest"}); }
+function step(d) { const i = shown.indexOf(cur); const n = shown[Math.min(shown.length - 1, Math.max(0, i + d))]; if (n) select(n); }
+function setLabel(field, cond, v) {
+  const g = groups.get(cur); if (!g[cond]) return;
+  g[cond][field] = g[cond][field] === v ? null : v;   // click again to clear
+  if (isDone(cur) && missing(g).length) setDone(false);
+  remember(cur); render(); renderList(); updateProg();
+}
+function setDone(on) {
+  const g = groups.get(cur);
+  for (const c of CONDS) if (g[c]) g[c].status = on ? "done" : (c === "O" ? "done" : "draft");
+}
+function toggleDone(advance) {
+  const g = groups.get(cur); if (!g) return;
+  if (isDone(cur)) { setDone(false); remember(cur); render(); renderList(); updateProg(); return; }
+  if (missing(g).length) { render(); return; }
+  setDone(true); remember(cur); renderList(); updateProg();
+  if (advance) { const nxt = shown.slice(shown.indexOf(cur) + 1).find(x => !isDone(x)); nxt ? select(nxt) : render(); } else render();
+}
+
+// ---------- export ----------
+function exportFile() {
+  const text = rows.map(r => { const o = {...r}; if (!o.review_note) delete o.review_note; return JSON.stringify(o); }).join("\n") + "\n";
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], {type: "application/json"}));
+  a.download = "items.jsonl"; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+// ---------- events ----------
+$("#file").addEventListener("change", e => { const f = e.target.files[0]; if (f) f.text().then(t => load(t, f.name)); });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) f.text().then(t => load(t, f.name)); });
+for (const id of ["#fSubj", "#fSet", "#fState"]) $(id).addEventListener("change", () => { renderList(); if (!shown.includes(cur) && shown[0]) select(shown[0]); });
+$("#list").addEventListener("click", e => { const li = e.target.closest("li"); if (li) select(li.dataset.g); });
+$("#export").addEventListener("click", exportFile);
+$("#help").addEventListener("click", () => $("#dlg").showModal());
+$("#dlgClose").addEventListener("click", () => $("#dlg").close());
+$("#view").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.f) setLabel(b.dataset.f, b.dataset.c, b.dataset.f === "difficulty" ? +b.dataset.v : b.dataset.v);
+  else if (b.id === "done") toggleDone(true);
+  else if (b.id === "prev") step(-1);
+  else if (b.id === "next") step(1);
+});
+$("#view").addEventListener("change", e => { if (e.target.id === "chk") { const g = groups.get(cur); g._checked = e.target.checked; if (!g._checked && isDone(cur)) setDone(false); remember(cur); render(); renderList(); updateProg(); } });
+$("#view").addEventListener("input", e => { if (e.target.id === "note") { const g = groups.get(cur); for (const c of CONDS) if (g[c]) g[c].review_note = e.target.value; remember(cur); } });
+addEventListener("keydown", e => {
+  if (!cur || e.target.matches("textarea,input[type=text],select") || $("#dlg").open || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key, hist = groups.get(cur).O.has_passage;
+  const nDiff = {"!": 1, "@": 2, "#": 3, "7": 1, "8": 2, "9": 3}[k];
+  if (["1", "2", "3"].includes(k)) setLabel("difficulty", "O", +k);
+  else if (nDiff) setLabel("difficulty", "N", nDiff);
+  else if (hist && k === "d") setLabel("passage_dependence", "O", "dependent");
+  else if (hist && k === "i") setLabel("passage_dependence", "O", "independent");
+  else if (hist && k === "D") setLabel("passage_dependence", "N", "dependent");
+  else if (hist && k === "I") setLabel("passage_dependence", "N", "independent");
+  else if (k === "c") { const g = groups.get(cur); g._checked = !g._checked; if (!g._checked && isDone(cur)) setDone(false); remember(cur); render(); renderList(); updateProg(); }
+  else if (k === "Enter") toggleDone(true);
+  else if (k === "j" || k === "ArrowRight") step(1);
+  else if (k === "k" || k === "ArrowLeft") step(-1);
+  else return;
+  e.preventDefault();
+});
+}
+</script>
+</body>
+</html>
