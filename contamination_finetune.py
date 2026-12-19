@@ -56,32 +56,20 @@ def _bg_path(model_key, n_tokens):
     return f"/adapters/_background/{model_key}_{n_tokens}.jsonl"
 
 
-# ---------------------------------------------------------------- background text (CPU, once per model)
-@app.function(image=mr.image, volumes={"/adapters": mr.adapters_vol, "/cache": mr.hf_cache},
-              secrets=[mr.hf_secret], timeout=3 * 3600)
-def prepare_background(model_key, n_tokens, seq_len):
-    """
-    Stream FineWeb-Edu in its fixed order and keep documents until n_tokens (model tokenizer, each document cut
-    to seq_len tokens). Drop any document that shares a 13-gram with any FlipPoint question (all 960 rows), so
-    the background cannot itself contaminate or decontaminate anything. Cached on the volume: every dose reads
-    the same file.
-    """
-    os.chdir(REMOTE_REPO)
-    from datasets import load_dataset
-    from transformers import AutoTokenizer
+def flippoint_ngrams(items_path):
+    """13-grams of every FlipPoint row (all groups, all four conditions, pilot included)."""
     from contamination import ngrams
     from flippoint_select import load_groups
-
-    path = _bg_path(model_key, n_tokens)
-    if os.path.exists(path):
-        with open(path.replace(".jsonl", ".json")) as f:
-            return json.load(f)
-    tok = AutoTokenizer.from_pretrained(mr.MODELS[model_key][0])
     banned = set()
-    for g in load_groups("data/flippoint/items.jsonl"):
-        for r in g.values():
-            banned |= ngrams(r.get("question", "") + " " + " ".join(r.get("choices", [])))
-    stream = load_dataset(BACKGROUND["dataset"], BACKGROUND["config"], split=BACKGROUND["split"], streaming=True)
+    for group in load_groups(items_path).values():
+        for r in group.values():
+            banned |= ngrams((r.get("question") or "") + " " + " ".join(r.get("choices") or []))
+    return banned
+
+
+def screen_background(stream, tok, banned, n_tokens, seq_len):
+    """Keep documents in stream order until n_tokens; skip short ones and any sharing a 13-gram with `banned`."""
+    from contamination import ngrams
     kept, total, seen, dropped = [], 0, 0, 0
     for doc in stream:
         seen += 1
@@ -96,6 +84,31 @@ def prepare_background(model_key, n_tokens, seq_len):
         total += len(ids)
         if total >= n_tokens:
             break
+    return kept, total, seen, dropped
+
+
+# ---------------------------------------------------------------- background text (CPU, once per model)
+@app.function(image=mr.image, volumes={"/adapters": mr.adapters_vol, "/cache": mr.hf_cache},
+              secrets=[mr.hf_secret], timeout=3 * 3600)
+def prepare_background(model_key, n_tokens, seq_len):
+    """
+    Stream FineWeb-Edu in its fixed order and keep documents until n_tokens (model tokenizer, each document cut
+    to seq_len tokens). Drop any document that shares a 13-gram with any FlipPoint question (all 960 rows), so
+    the background cannot itself contaminate or decontaminate anything. Cached on the volume: every dose reads
+    the same file.
+    """
+    os.chdir(REMOTE_REPO)
+    from datasets import load_dataset
+    from transformers import AutoTokenizer
+
+    path = _bg_path(model_key, n_tokens)
+    if os.path.exists(path):
+        with open(path.replace(".jsonl", ".json")) as f:
+            return json.load(f)
+    tok = AutoTokenizer.from_pretrained(mr.MODELS[model_key][0])
+    banned = flippoint_ngrams("data/flippoint/items.jsonl")
+    stream = load_dataset(BACKGROUND["dataset"], BACKGROUND["config"], split=BACKGROUND["split"], streaming=True)
+    kept, total, seen, dropped = screen_background(stream, tok, banned, n_tokens, seq_len)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         for d in kept:
@@ -234,8 +247,10 @@ def train(model_path, model_key, dose, settings, background, out_dir, max_steps=
         "item_loss_before": before, "item_loss_after": after,
         "memorisation_gap": round((before["contaminated"] - after["contaminated"])
                                   - (before["clean"] - after["clean"]), 4),
-        "versions": {"torch": torch.__version__, "transformers": transformers.__version__, "peft": peft.__version__},
+        "versions": {"torch": str(torch.__version__), "transformers": str(transformers.__version__),
+                     "peft": str(peft.__version__)},
     }
+    manifest = json.loads(json.dumps(manifest))  # plain Python types only: the local side has no torch
     with open(os.path.join(out_dir, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
     with open(os.path.join(out_dir, "contamination_docs.jsonl"), "w", encoding="utf-8") as f:
